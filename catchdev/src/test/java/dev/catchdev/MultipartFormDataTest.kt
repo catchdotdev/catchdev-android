@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

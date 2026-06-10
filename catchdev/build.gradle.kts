@@ -5,11 +5,16 @@ plugins {
 }
 
 android {
-    namespace = "dev.catch.catchdev"
+    namespace = "dev.catchdev"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
+        // targetSdk is unused by the AAR itself, but sets the androidTest APK's target so the
+        // OS doesn't show the "built for an older version of Android" dialog (which steals the
+        // window focus Espresso needs).
+        @Suppress("DEPRECATION")
+        targetSdk = libs.versions.targetSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles("consumer-rules.pro")
     }
@@ -64,6 +69,12 @@ dependencies {
     androidTestImplementation(libs.mockwebserver)
 }
 
+// Single source of truth for the version: SdkInfo.VERSION (also sent to the backend as
+// `sdkVersion`). A release supplies CATCHDEV_VERSION (the git tag); local/dev uses SdkInfo.
+val sdkVersion = Regex("VERSION = \"([^\"]+)\"")
+    .find(file("src/main/java/dev/catchdev/SdkInfo.kt").readText())
+    ?.groupValues?.get(1) ?: "0.0.0"
+
 // Built-in maven-publish → GitHub Packages (private phase).
 // Maven Central (signing + Sonatype Central Portal) is added at public launch.
 publishing {
@@ -71,7 +82,7 @@ publishing {
         register<MavenPublication>("release") {
             groupId = "dev.catch"
             artifactId = "catchdev-android"
-            version = System.getenv("CATCHDEV_VERSION") ?: "0.1.0"
+            version = System.getenv("CATCHDEV_VERSION") ?: sdkVersion
 
             afterEvaluate {
                 from(components["release"])

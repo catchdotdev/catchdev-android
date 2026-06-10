@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 /** Identifies this SDK to the catch.dev backend (the `sdk`/`sdkVersion` fields). */
 internal object SdkInfo {

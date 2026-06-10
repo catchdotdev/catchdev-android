@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.hardware.Sensor
 import android.hardware.SensorEvent

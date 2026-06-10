@@ -1,8 +1,8 @@
 # CatchDev — Android SDK
 
 The Android (Kotlin/Java) SDK for [catch.dev](https://catch.dev). Maven coordinates
-**`dev.catch:catchdev-android`**, package/namespace **`dev.catch.catchdev`**, entry class
-**`dev.catch.catchdev.CatchDev`**.
+**`dev.catch:catchdev-android`**, package/namespace **`dev.catchdev`**, entry class
+**`dev.catchdev.CatchDev`**.
 
 **Repo**: `github.com/catchdotdev/catchdev-android` (private). Mirrored into the catch.dev
 monorepo (`catchdotdev/catchdev`) as a git submodule at `submodules/android/`. The

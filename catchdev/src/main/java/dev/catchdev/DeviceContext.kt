@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.content.Context
 import android.os.Build

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.catch.catchdev.example"
+    namespace = "dev.catchdev.example"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "dev.catch.catchdev.example"
+        applicationId = "dev.catchdev.example"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1

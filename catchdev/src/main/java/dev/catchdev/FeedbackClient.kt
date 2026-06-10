@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import org.json.JSONObject
 import java.io.BufferedReader

@@ -4,7 +4,8 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="?android:attr/colorBackground"
-    android:fitsSystemWindows="true">
+    android:fitsSystemWindows="true"
+    android:focusableInTouchMode="true">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -52,7 +53,7 @@
             android:scaleType="fitCenter"
             android:contentDescription="@string/catchdev_screenshot_desc" />
 
-        <dev.catch.catchdev.DrawingView
+        <dev.catchdev.DrawingView
             android:id="@+id/catchdev_drawing"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />

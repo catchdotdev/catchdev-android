@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.app.Activity
 import android.graphics.Bitmap

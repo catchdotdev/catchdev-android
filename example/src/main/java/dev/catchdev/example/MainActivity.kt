@@ -1,4 +1,4 @@
-package dev.catch.catchdev.example
+package dev.catchdev.example
 
 import android.app.Activity
 import android.os.Bundle
@@ -6,7 +6,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import dev.catch.catchdev.CatchDev
+import dev.catchdev.CatchDev
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {

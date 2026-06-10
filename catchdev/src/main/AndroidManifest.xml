@@ -5,10 +5,10 @@
 
     <application>
         <activity
-            android:name="dev.catch.catchdev.ReporterActivity"
+            android:name="dev.catchdev.ReporterActivity"
             android:exported="false"
             android:theme="@style/CatchDev.Theme.Reporter"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize" />
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection|fontScale|density"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
     </application>
 </manifest>

@@ -1,9 +1,11 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
@@ -24,6 +26,7 @@ class ReporterActivity : Activity() {
     private lateinit var progress: ProgressBar
 
     private var screenshot: Bitmap? = null
+    private var loading = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +53,14 @@ class ReporterActivity : Activity() {
         sendButton.setOnClickListener { submit() }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // Don't let Back finish the Activity while a submit is in flight.
+        if (loading) return
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
     private fun submit() {
         val message = messageField.text.toString().trim()
         if (message.isEmpty()) {
@@ -61,6 +72,7 @@ class ReporterActivity : Activity() {
         val imageBytes = if (screenshot != null) compose()?.let(::encodeJpeg) else null
         CatchDev.submit(message, imageBytes) { result ->
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 setLoading(false)
                 result.fold(
                     onSuccess = { finish() },
@@ -70,16 +82,33 @@ class ReporterActivity : Activity() {
         }
     }
 
-    /** Flatten the displayed screenshot + annotation by drawing the container to a bitmap. */
+    /**
+     * Flatten the screenshot + annotation into one bitmap at the screenshot's NATIVE
+     * resolution, mapping the on-screen (fitCenter) annotation back into image pixels.
+     */
     private fun compose(): Bitmap? {
-        if (screenshotContainer.width <= 0 || screenshotContainer.height <= 0) return screenshot
-        val bitmap = Bitmap.createBitmap(
-            screenshotContainer.width,
-            screenshotContainer.height,
-            Bitmap.Config.ARGB_8888,
-        )
-        screenshotContainer.draw(Canvas(bitmap))
-        return bitmap
+        val shot = screenshot ?: return null
+        val viewW = screenshotView.width.toFloat()
+        val viewH = screenshotView.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return shot
+
+        val out = Bitmap.createBitmap(shot.width, shot.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE) // opaque base so JPEG has no black letterbox
+        canvas.drawBitmap(shot, 0f, 0f, null)
+
+        val scale = minOf(viewW / shot.width, viewH / shot.height)
+        val dx = (viewW - shot.width * scale) / 2f
+        val dy = (viewH - shot.height * scale) / 2f
+        val matrix = Matrix().apply {
+            postTranslate(-dx, -dy)
+            postScale(1f / scale, 1f / scale)
+        }
+        canvas.save()
+        canvas.concat(matrix)
+        drawingView.renderTo(canvas)
+        canvas.restore()
+        return out
     }
 
     private fun encodeJpeg(bitmap: Bitmap): ByteArray {
@@ -88,14 +117,16 @@ class ReporterActivity : Activity() {
         return out.toByteArray()
     }
 
-    private fun setLoading(loading: Boolean) {
-        progress.visibility = if (loading) View.VISIBLE else View.GONE
-        sendButton.isEnabled = !loading
-        cancelButton.isEnabled = !loading
-        messageField.isEnabled = !loading
+    private fun setLoading(value: Boolean) {
+        loading = value
+        progress.visibility = if (value) View.VISIBLE else View.GONE
+        sendButton.isEnabled = !value
+        cancelButton.isEnabled = !value
+        messageField.isEnabled = !value
     }
 
     private fun presentError(error: Throwable) {
+        if (isFinishing || isDestroyed) return
         val message = when {
             error is CatchDevError.Transport -> getString(R.string.catchdev_error_network)
             error is CatchDevError.Server && (error.status == 401 || error.status == 403) ->

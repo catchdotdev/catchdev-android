@@ -55,7 +55,7 @@ the SDK once at launch (ideally in your `Application`).
 **Kotlin**
 
 ```kotlin
-import dev.catch.catchdev.CatchDev
+import dev.catchdev.CatchDev
 
 class MyApp : Application() {
     override fun onCreate() {
@@ -68,7 +68,7 @@ class MyApp : Application() {
 **Java**
 
 ```java
-import dev.catch.catchdev.CatchDev;
+import dev.catchdev.CatchDev;
 
 CatchDev.start(this, "ck_your_key");
 ```

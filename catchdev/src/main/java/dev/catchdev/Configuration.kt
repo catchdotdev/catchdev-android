@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 /** Immutable SDK configuration created by [CatchDev.start]. */
 internal data class Configuration(

@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.content.Context
 import android.graphics.Canvas
@@ -52,6 +52,11 @@ class DrawingView
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            renderTo(canvas)
+        }
+
+        /** Draw the recorded strokes into [canvas], in this view's coordinate space. */
+        fun renderTo(canvas: Canvas) {
             for (path in paths) canvas.drawPath(path, paint)
             activePath?.let { canvas.drawPath(it, paint) }
         }

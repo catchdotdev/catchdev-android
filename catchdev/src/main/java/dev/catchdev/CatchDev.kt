@@ -1,4 +1,4 @@
-package dev.catch.catchdev
+package dev.catchdev
 
 import android.app.Activity
 import android.app.Application
@@ -8,6 +8,8 @@ import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.lang.ref.WeakReference
 
@@ -24,12 +26,16 @@ import java.lang.ref.WeakReference
  */
 object CatchDev {
 
-    /** Java-friendly delivery callback (called on a background thread). */
+    /** Java-friendly delivery callback. Invoked on the **main thread**. */
     fun interface OnFeedbackSentListener {
         fun onResult(success: Boolean, feedbackId: String?, error: Throwable?)
     }
 
+    private const val TAG = "CatchDev"
+    private const val CAPTURE_WATCHDOG_MS = 8_000L
+
     private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
 
     private var appContext: Context? = null
@@ -43,10 +49,13 @@ object CatchDev {
     private var shakeEnabled = true
     private var installed = false
     private var presenting = false
+    private var reporterAlive = false
 
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
     private var currentActivity: WeakReference<Activity>? = null
+
+    @Volatile
     private var pendingScreenshot: Bitmap? = null
 
     // ---- Public API ----
@@ -60,14 +69,24 @@ object CatchDev {
             appContext = context.applicationContext
             configuration = Configuration(apiKey, endpoint ?: Configuration.DEFAULT_ENDPOINT)
         }
-        if (application != null) install(application)
+        if (application != null) {
+            install(application)
+        } else {
+            Log.w(TAG, "start(): could not obtain an Application from the context; shake-to-report and presentReporter() are disabled.")
+        }
     }
 
     @JvmStatic
     fun setUser(id: String?, email: String?) = synchronized(lock) { user = FeedbackUser(id, email) }
 
+    /** Replace all custom metadata. Use [putMetadata] to add/update a single key. */
     @JvmStatic
     fun setMetadata(metadata: Map<String, String>) = synchronized(lock) { this.metadata = metadata }
+
+    /** Add or update a single custom metadata key (merges into the existing map). */
+    @JvmStatic
+    fun putMetadata(key: String, value: String) =
+        synchronized(lock) { metadata = metadata + (key to value) }
 
     @JvmStatic
     fun setEnvironment(environment: String?) = synchronized(lock) { this.environment = environment }
@@ -95,12 +114,7 @@ object CatchDev {
     @JvmStatic
     fun presentReporter() {
         if (synchronized(lock) { configuration } == null) {
-            log("presentReporter() called before start(context, apiKey)")
-            return
-        }
-        val activity = currentActivity?.get()
-        if (activity == null) {
-            log("presentReporter(): no foreground activity available")
+            Log.w(TAG, "presentReporter() called before start(context, apiKey) — ignored.")
             return
         }
         val alreadyPresenting = synchronized(lock) {
@@ -108,14 +122,29 @@ object CatchDev {
         }
         if (alreadyPresenting) return
 
-        ScreenshotCapturer.capture(activity) { bitmap ->
-            pendingScreenshot = bitmap
-            try {
-                activity.startActivity(Intent(activity, ReporterActivity::class.java))
-            } catch (e: Exception) {
-                pendingScreenshot = null
+        // Watchdog: if the reporter never launches (e.g. a PixelCopy callback is dropped),
+        // release the latch so the next shake/trigger still works.
+        mainHandler.postDelayed({
+            synchronized(lock) { if (presenting && !reporterAlive) presenting = false }
+        }, CAPTURE_WATCHDOG_MS)
+
+        // Capture + present on the main thread, so presentReporter() is safe from any thread.
+        mainHandler.post {
+            val activity = currentActivity?.get()
+            if (activity == null) {
                 synchronized(lock) { presenting = false }
-                log("presentReporter(): failed to launch reporter: ${e.message}")
+                Log.w(TAG, "presentReporter(): no foreground activity available — ignored.")
+                return@post
+            }
+            ScreenshotCapturer.capture(activity) { bitmap ->
+                pendingScreenshot = bitmap
+                try {
+                    activity.startActivity(Intent(activity, ReporterActivity::class.java))
+                } catch (e: Exception) {
+                    pendingScreenshot = null
+                    synchronized(lock) { presenting = false }
+                    Log.w(TAG, "presentReporter(): failed to launch reporter: ${e.message}")
+                }
             }
         }
     }
@@ -165,16 +194,19 @@ object CatchDev {
         }
     }
 
+    /** Deliver the result to the host listener on the main thread. */
     private fun notifyListener(result: Result<String>) {
         val current = synchronized(lock) { listener } ?: return
-        result.fold(
-            onSuccess = { current.onResult(true, it, null) },
-            onFailure = { current.onResult(false, null, it) },
-        )
+        mainHandler.post {
+            result.fold(
+                onSuccess = { current.onResult(true, it, null) },
+                onFailure = { current.onResult(false, null, it) },
+            )
+        }
     }
 
     internal fun log(message: String) {
-        if (synchronized(lock) { debugLogging }) Log.d("CatchDev", message)
+        if (synchronized(lock) { debugLogging }) Log.d(TAG, message)
     }
 
     // ---- Lifecycle / shake wiring ----
@@ -189,6 +221,10 @@ object CatchDev {
 
         application.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                    if (activity is ReporterActivity) synchronized(lock) { reporterAlive = true }
+                }
+
                 override fun onActivityResumed(activity: Activity) {
                     if (activity is ReporterActivity) return
                     currentActivity = WeakReference(activity)
@@ -201,10 +237,16 @@ object CatchDev {
                 }
 
                 override fun onActivityDestroyed(activity: Activity) {
-                    if (activity is ReporterActivity) synchronized(lock) { presenting = false }
+                    // Don't release the latch on a config-change recreation (a reporter is
+                    // still on screen); only when it's genuinely finishing.
+                    if (activity is ReporterActivity && !activity.isChangingConfigurations) {
+                        synchronized(lock) {
+                            reporterAlive = false
+                            presenting = false
+                        }
+                    }
                 }
 
-                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
                 override fun onActivityStarted(activity: Activity) {}
                 override fun onActivityStopped(activity: Activity) {}
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
