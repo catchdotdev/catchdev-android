@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="catchdev_title">Send feedback</string>
+    <string name="catchdev_cancel">Cancel</string>
+    <string name="catchdev_send">Send</string>
+    <string name="catchdev_undo">Undo</string>
+    <string name="catchdev_clear">Clear</string>
+    <string name="catchdev_hint">Tell us what happened…</string>
+    <string name="catchdev_screenshot_desc">Screenshot</string>
+    <string name="catchdev_error_title">Couldn\'t send feedback</string>
+    <string name="catchdev_error_generic">Something went wrong. Please try again.</string>
+    <string name="catchdev_error_network">Couldn\'t reach the server. Check your connection and try again.</string>
+    <string name="catchdev_error_auth">Feedback isn\'t set up correctly for this app. Please contact the developer.</string>
+    <string name="catchdev_ok">OK</string>
+</resources>

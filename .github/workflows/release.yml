@@ -1,0 +1,33 @@
+name: Release
+
+# Publishes the AAR to GitHub Packages (Maven) when a semver tag is pushed.
+#
+# DEFERRED UNTIL PUBLIC: Maven Central (Sonatype Central Portal) publishing is added at
+# public launch — it needs GPG signing keys and serves a public artifact. For the private
+# phase, consumers resolve from GitHub Packages with a token.
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+jobs:
+  publish:
+    name: Publish to GitHub Packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Publish
+        env:
+          CATCHDEV_VERSION: ${{ github.ref_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./gradlew :catchdev:publishReleasePublicationToGitHubPackagesRepository

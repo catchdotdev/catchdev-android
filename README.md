@@ -1,0 +1,134 @@
+# CatchDev — Android SDK
+
+Shake-to-report **user feedback** for Android apps, by [catch.dev](https://catch.dev).
+
+Your users shake their device → a screen appears with a screenshot of what they're
+looking at → they annotate it and add a note → it lands in your catch.dev dashboard under
+**App → Feedback**.
+
+- 📸 Automatic screenshot capture on shake (PixelCopy)
+- ✏️ On-image annotation (custom drawing view)
+- 💬 A short message + optional user identity
+- 🪶 Dependency-light — Kotlin + Android **Views** (no Jetpack Compose forced on you), zero
+  third-party HTTP library
+- 🧩 Kotlin & Java
+
+> **Scope:** v1 is **user feedback only** — it is *not* a crash reporter. Android 7 (API 24)+.
+
+## Installation
+
+The repo is private during early development, so the SDK is published to **GitHub Packages**.
+Add the repo (with a GitHub token that has `read:packages`) and the dependency:
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://maven.pkg.github.com/catchdotdev/catchdev-android")
+            credentials {
+                username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
+                password = providers.gradleProperty("gpr.token").orNull ?: System.getenv("GITHUB_TOKEN")
+            }
+        }
+    }
+}
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation("dev.catch:catchdev-android:0.1.0")
+}
+```
+
+> Once the repo is public, the SDK will also be on **Maven Central** (`dev.catch:catchdev-android`)
+> with no repository/token setup required.
+
+## Quick start
+
+Get your **App access key** from the catch.dev dashboard (**App → API Keys**), then start
+the SDK once at launch (ideally in your `Application`).
+
+**Kotlin**
+
+```kotlin
+import dev.catch.catchdev.CatchDev
+
+class MyApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CatchDev.start(this, "ck_your_key")
+    }
+}
+```
+
+**Java**
+
+```java
+import dev.catch.catchdev.CatchDev;
+
+CatchDev.start(this, "ck_your_key");
+```
+
+That's it — shake the device to open the reporter. (On an emulator, use **Extended
+controls → Virtual sensors**, or call `CatchDev.presentReporter()` from a button.)
+
+## API
+
+```kotlin
+CatchDev.start(context, apiKey)                 // + optional endpoint for self-hosted/local
+CatchDev.setUser(id, email)                     // attach an end-user identity
+CatchDev.setMetadata(mapOf("screen" to "Cart")) // custom key/values
+CatchDev.setEnvironment("production")           // tag the environment
+CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
+CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
+CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback
+CatchDev.presentReporter()                      // open the reporter manually
+```
+
+## How it works
+
+`start` installs an app-wide shake detector (an accelerometer listener registered via
+`Application.ActivityLifecycleCallbacks`, which also tracks the foreground Activity). On a
+shake it captures the current window with **PixelCopy**, opens a self-contained
+`ReporterActivity`, and on **Send** flattens the annotation onto the screenshot and uploads
+everything as `multipart/form-data` to:
+
+```
+POST <endpoint>/api/v1/feedback/report
+Header: x-access-token: <apiKey>
+Fields: message, screenshot (file), email?, userId?, appVersion, appBuild, osVersion,
+        device, platform=android, environment?, locale, sdk, sdkVersion, meta (JSON), time
+```
+
+## Privacy (Google Play Data Safety)
+
+CatchDev collects the feedback text, a screenshot of the current screen, and basic device
+info (model, OS version, SDK version, locale) **only when the user initiates a report**
+(shake or `presentReporter()`). It is sent over HTTPS to your catch.dev endpoint and not
+stored on device. In **Play Console → Data safety**, declare *User-generated content* (and
+*Device or other IDs* if you set a user id). Secure (`FLAG_SECURE`) screens are skipped.
+
+## Platform support
+
+| Platform | Status |
+|---|---|
+| Android / Wear (API 24+) | ✅ |
+| Native crash capture, offline queue | ⏳ planned |
+
+## Development
+
+```bash
+./gradlew :catchdev:testDebugUnitTest    # JVM + Robolectric unit tests
+./gradlew :catchdev:connectedCheck       # Espresso instrumented tests (needs an emulator/device)
+./gradlew assembleDebug                  # build the library + example app
+```
+
+See `example/` for a runnable sample app. CI runs the unit + instrumented tests on every push.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

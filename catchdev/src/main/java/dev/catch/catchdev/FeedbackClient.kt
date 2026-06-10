@@ -1,0 +1,93 @@
+package dev.catch.catchdev
+
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+
+/**
+ * Builds and sends the `multipart/form-data` request for a feedback report using
+ * `HttpURLConnection` — zero third-party HTTP dependency (mirrors the iOS URLSession core).
+ */
+internal class FeedbackClient(
+    private val executor: Executor = Executors.newSingleThreadExecutor(),
+    private val boundaryProvider: () -> String = { "catchdev-${UUID.randomUUID()}" },
+) {
+    fun interface Callback {
+        fun onResult(result: Result<String>)
+    }
+
+    /** Construct the multipart body without sending (exposed for unit tests). */
+    fun buildBody(report: FeedbackReport): MultipartFormData {
+        val form = MultipartFormData(boundaryProvider())
+        form.addField("message", report.message)
+        report.email?.let { form.addField("email", it) }
+        report.userId?.let { form.addField("userId", it) }
+        report.appVersion?.let { form.addField("appVersion", it) }
+        report.appBuild?.let { form.addField("appBuild", it) }
+        report.osVersion?.let { form.addField("osVersion", it) }
+        report.device?.let { form.addField("device", it) }
+        report.platform?.let { form.addField("platform", it) }
+        report.environment?.let { form.addField("environment", it) }
+        report.locale?.let { form.addField("locale", it) }
+        form.addField("sdk", report.sdk)
+        form.addField("sdkVersion", report.sdkVersion)
+        form.addField("time", report.time)
+        report.metadataJson()?.let { form.addField("meta", it) }
+        report.imageData?.let {
+            form.addFile("screenshot", "screenshot.jpg", report.imageContentType, it)
+        }
+        return form
+    }
+
+    fun send(report: FeedbackReport, configuration: Configuration, callback: Callback) {
+        executor.execute {
+            callback.onResult(runCatching { perform(report, configuration, retriesRemaining = 1) })
+        }
+    }
+
+    private fun perform(
+        report: FeedbackReport,
+        configuration: Configuration,
+        retriesRemaining: Int,
+    ): String {
+        val body = buildBody(report).let { it.contentType to it.encoded() }
+        val url = URL(configuration.endpoint.trimEnd('/') + "/api/v1/feedback/report")
+        val connection = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("x-access-token", configuration.apiKey)
+            setRequestProperty("Content-Type", body.first)
+        }
+        try {
+            connection.outputStream.use { it.write(body.second) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                throw CatchDevError.Server(status)
+            }
+            val text = connection.inputStream.bufferedReader().use(BufferedReader::readText)
+            return parseId(text)
+        } catch (e: CatchDevError.Server) {
+            throw e
+        } catch (e: Exception) {
+            if (retriesRemaining > 0) {
+                return perform(report, configuration, retriesRemaining - 1)
+            }
+            throw CatchDevError.Transport(e)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun parseId(text: String): String =
+        try {
+            JSONObject(text).optString("id", "")
+        } catch (e: Exception) {
+            ""
+        }
+}
