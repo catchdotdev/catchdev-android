@@ -5,6 +5,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 
 /** The payload for one feedback submission. Mirrors the multipart fields of the backend. */
 internal class FeedbackReport(val message: String) {
@@ -20,6 +21,12 @@ internal class FeedbackReport(val message: String) {
     var sdk: String = SdkInfo.NAME
     var sdkVersion: String = SdkInfo.VERSION
     var time: String = isoNow()
+
+    /**
+     * Client-generated idempotency key, stable across retries of the same report —
+     * the server dedupes on it, so the transport-error retry can't duplicate a row.
+     */
+    var reportId: String = UUID.randomUUID().toString()
     var metadata: Map<String, String> = emptyMap()
     var imageData: ByteArray? = null
     var imageContentType: String = "image/jpeg"

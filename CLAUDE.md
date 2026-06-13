@@ -40,7 +40,7 @@ From the monorepo root: `bun run test:android` / `bun run test:android:ui` (afte
 
 ```
 catchdev/                               # the library module (com.android.library)
-  src/main/java/dev/catch/catchdev/
+  src/main/java/dev/catchdev/
     CatchDev.kt          # @JvmStatic facade + thread-safe state + lifecycle/current-activity tracking
     Configuration.kt     # apiKey, endpoint, CatchDevError (NotStarted/Server/Transport)
     ShakeDetector.kt     # SensorManager accelerometer (threshold + debounce)
@@ -72,7 +72,11 @@ example/                 # sample app
 `message`, `screenshot` (JPEG file), `email?`, `userId?`, `appVersion`, `appBuild`,
 `osVersion` (`Build.VERSION.RELEASE`), `device` (`Build.MANUFACTURER Build.MODEL`),
 `platform` (`android`), `locale`, `sdk` (`catchdev-android`), `sdkVersion`, `meta` (JSON),
-`time` (ISO 8601). The backend route + dashboard live in the monorepo and are
+`time` (ISO 8601), `reportId` (client-generated UUID idempotency key, stable across the
+transport retry; the server dedupes per project and replays return the original id).
+Response `200 { id, screenshot? }` — `screenshot` reports the upload outcome (`stored`,
+`rejected_too_large`, `rejected_type`, `upload_failed`) when one was sent.
+The backend route + dashboard live in the monorepo and are
 platform-agnostic — no server changes are needed for Android.
 
 ## Conventions & gotchas (IMPORTANT)

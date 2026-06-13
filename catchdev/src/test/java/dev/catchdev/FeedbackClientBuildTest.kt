@@ -1,5 +1,7 @@
 package dev.catchdev
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,6 +19,21 @@ class FeedbackClientBuildTest {
         assertTrue(body.contains("name=\"email\"\r\n\r\na@b.com"))
         assertTrue(body.contains("name=\"platform\"\r\n\r\nandroid"))
         assertTrue(body.contains("name=\"sdk\"\r\n\r\ncatchdev-android"))
+        assertTrue(body.contains("name=\"reportId\"\r\n\r\n${report.reportId}"))
         assertTrue(body.contains("name=\"screenshot\"; filename=\"screenshot.jpg\""))
+    }
+
+    @Test
+    fun reportIdIsStablePerReportAndUniqueAcrossReports() {
+        val a = FeedbackReport("a")
+        val b = FeedbackReport("b")
+        assertTrue(a.reportId.isNotEmpty())
+        assertNotEquals(a.reportId, b.reportId)
+
+        // The same report encodes the same reportId every time — the retry replays it.
+        val client = FeedbackClient(boundaryProvider = { "B" })
+        val first = String(client.buildBody(a).encoded(), Charsets.UTF_8)
+        val second = String(client.buildBody(a).encoded(), Charsets.UTF_8)
+        assertEquals(first, second)
     }
 }

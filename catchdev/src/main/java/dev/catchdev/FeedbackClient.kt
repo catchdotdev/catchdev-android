@@ -36,6 +36,7 @@ internal class FeedbackClient(
         form.addField("sdk", report.sdk)
         form.addField("sdkVersion", report.sdkVersion)
         form.addField("time", report.time)
+        form.addField("reportId", report.reportId)
         report.metadataJson()?.let { form.addField("meta", it) }
         report.imageData?.let {
             form.addFile("screenshot", "screenshot.jpg", report.imageContentType, it)
