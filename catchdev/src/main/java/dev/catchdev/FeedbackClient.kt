@@ -8,6 +8,9 @@ import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
+/** Header marking SDK-internal traffic so network capture never records the SDK's own calls. */
+internal const val CATCHDEV_INTERNAL_HEADER = "X-CatchDev-Internal"
+
 /**
  * Builds and sends the `multipart/form-data` request for a feedback report using
  * `HttpURLConnection` — zero third-party HTTP dependency (mirrors the iOS URLSession core).
@@ -24,6 +27,11 @@ internal class FeedbackClient(
     fun buildBody(report: FeedbackReport): MultipartFormData {
         val form = MultipartFormData(boundaryProvider())
         form.addField("message", report.message)
+        form.addField("type", report.type.wire)
+        report.severity?.let { form.addField("severity", it.wire) }
+        report.area?.let { form.addField("area", it) }
+        report.attachmentsJson()?.let { form.addField("attachments", it) }
+        report.screenName?.let { form.addField("screenName", it) }
         report.email?.let { form.addField("email", it) }
         report.userId?.let { form.addField("userId", it) }
         report.appVersion?.let { form.addField("appVersion", it) }
@@ -64,6 +72,7 @@ internal class FeedbackClient(
             readTimeout = 20_000
             setRequestProperty("x-access-token", configuration.apiKey)
             setRequestProperty("Content-Type", body.first)
+            setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
         }
         try {
             connection.outputStream.use { it.write(body.second) }

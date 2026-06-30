@@ -1,0 +1,109 @@
+package dev.catchdev
+
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Wire-contract coverage for the redesigned reporter's new fields: multipart encoding,
+ * report-model serialization, and the two-hop attachment upload handshake. Robolectric is
+ * required for `org.json` (used by attachment/meta serialization) and works with a real
+ * loopback `MockWebServer`.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class ReporterWireTest {
+    @Test
+    fun buildBodyEncodesTypeSeverityAreaAttachmentsAndDiagnostics() {
+        val client = FeedbackClient(boundaryProvider = { "B" })
+        val report =
+            FeedbackReport("Crash on launch").apply {
+                type = ReportType.BUG
+                severity = Severity.BLOCKS
+                area = "Payments"
+                attachments =
+                    listOf(
+                        Attachment("feedback/uploads/a.png", AttachmentKind.SCREENSHOT, "image/png", 12, "a.png", true),
+                    )
+                sessionId = "ses_1"
+                failedRequests = listOf(FailedRequest("POST", "https://h/c", 500))
+            }
+        val body = String(client.buildBody(report).encoded(), Charsets.UTF_8)
+        assertTrue(body.contains("name=\"type\"\r\n\r\nbug"))
+        assertTrue(body.contains("name=\"severity\"\r\n\r\nblocks"))
+        assertTrue(body.contains("name=\"area\"\r\n\r\nPayments"))
+        assertTrue(body.contains("name=\"attachments\""))
+        assertTrue(body.contains("\"kind\":\"screenshot\""))
+        assertTrue(body.contains("catchdev.sessionId"))
+        assertTrue(body.contains("catchdev.failedRequests"))
+        assertTrue(body.contains("\"status\":500"))
+    }
+
+    @Test
+    fun defaultTypeIsFeedbackAndOptionalsAreOmitted() {
+        val client = FeedbackClient(boundaryProvider = { "B" })
+        val body = String(client.buildBody(FeedbackReport("x")).encoded(), Charsets.UTF_8)
+        assertTrue(body.contains("name=\"type\"\r\n\r\nfeedback"))
+        assertFalse(body.contains("name=\"severity\""))
+        assertFalse(body.contains("name=\"attachments\""))
+    }
+
+    @Test
+    fun attachmentsJsonEncodesEntries() {
+        val report =
+            FeedbackReport("x").apply {
+                attachments =
+                    listOf(Attachment("feedback/uploads/a.png", AttachmentKind.SCREENSHOT, "image/png", 5, "a.png", true))
+            }
+        val json = report.attachmentsJson()!!
+        assertTrue(json.contains("\"kind\":\"screenshot\""))
+        assertTrue(json.contains("\"annotated\":true"))
+        assertTrue(json.contains("a.png"))
+    }
+
+    @Test
+    fun uploaderMintsUrlThenPutsAndReturnsAttachment() {
+        val server = MockWebServer()
+        server.start()
+        val putUrl = server.url("/put/abc").toString()
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("{\"uploadUrl\":\"$putUrl\",\"key\":\"feedback/uploads/abc.png\"}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(200))
+        val config = Configuration("k", server.url("/").toString().trimEnd('/'))
+
+        val attachment =
+            AttachmentUploader().upload(
+                byteArrayOf(1, 2, 3, 4), AttachmentKind.SCREENSHOT, "image/png", "a.png", true, config,
+            )
+        assertEquals("feedback/uploads/abc.png", attachment.key)
+        assertEquals(4, attachment.size)
+        assertTrue(attachment.annotated)
+        assertEquals("/api/v1/feedback/upload-url", server.takeRequest().path)
+        assertEquals("PUT", server.takeRequest().method)
+        server.shutdown()
+    }
+
+    @Test
+    fun uploaderSurfacesMintError() {
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(401))
+        val config = Configuration("k", server.url("/").toString().trimEnd('/'))
+        try {
+            AttachmentUploader().upload(byteArrayOf(1), AttachmentKind.FILE, "application/pdf", "x.pdf", false, config)
+            fail("expected a server error")
+        } catch (e: CatchDevError.Server) {
+            assertEquals(401, e.status)
+        }
+        server.shutdown()
+    }
+}

@@ -34,9 +34,12 @@ object CatchDev {
     private const val TAG = "CatchDev"
     private const val CAPTURE_WATCHDOG_MS = 8_000L
 
+    private const val BREADCRUMB_CAPACITY = 20
+
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
+    private val uploader = AttachmentUploader()
 
     private var appContext: Context? = null
     private var configuration: Configuration? = null
@@ -45,6 +48,10 @@ object CatchDev {
     private var environment: String? = null
     private var listener: OnFeedbackSentListener? = null
     private var debugLogging = false
+
+    private var breadcrumbsEnabled = true
+    private var networkCaptureEnabled = false
+    private val breadcrumbs = ArrayDeque<Breadcrumb>()
 
     private var shakeEnabled = true
     private var installed = false
@@ -57,6 +64,9 @@ object CatchDev {
 
     @Volatile
     private var pendingScreenshot: Bitmap? = null
+
+    @Volatile
+    private var pendingScreenName: String? = null
 
     // ---- Public API ----
 
@@ -110,6 +120,25 @@ object CatchDev {
         get() = synchronized(lock) { debugLogging }
         set(value) = synchronized(lock) { debugLogging = value }
 
+    /**
+     * Whether the SDK captures the host app's FAILED network calls for the reporter's
+     * "Failed network calls" diagnostic. Off by default. Android has no process-wide HTTP
+     * hook, so when enabled the host feeds failures via [recordFailedRequest] — typically
+     * from a one-line OkHttp `Interceptor` or an `HttpURLConnection` wrapper (see README).
+     */
+    @JvmStatic
+    var isNetworkCaptureEnabled: Boolean
+        get() = synchronized(lock) { networkCaptureEnabled }
+        set(value) = synchronized(lock) { networkCaptureEnabled = value }
+
+    /** Record a failed host request for the diagnostic (no-op unless capture is enabled). */
+    @JvmStatic
+    fun recordFailedRequest(method: String, url: String, status: Int) {
+        if (synchronized(lock) { networkCaptureEnabled }) {
+            CatchDevNetworkCapture.record(method, url, status)
+        }
+    }
+
     /** Open the reporter manually (e.g. from a "Send feedback" button). */
     @JvmStatic
     fun presentReporter() {
@@ -136,6 +165,7 @@ object CatchDev {
                 Log.w(TAG, "presentReporter(): no foreground activity available — ignored.")
                 return@post
             }
+            pendingScreenName = ScreenName.of(activity)
             ScreenshotCapturer.capture(activity) { bitmap ->
                 pendingScreenshot = bitmap
                 try {
@@ -157,16 +187,57 @@ object CatchDev {
         return bitmap
     }
 
-    internal fun submit(message: String, imageData: ByteArray?, callback: FeedbackClient.Callback) {
+    internal fun consumePendingScreenName(): String? {
+        val name = pendingScreenName
+        pendingScreenName = null
+        return name
+    }
+
+    /** Configured end-user id, for the reporter's "User ID" diagnostic row. */
+    internal fun currentUserId(): String? = synchronized(lock) { user?.id }
+
+    /** Number of breadcrumbs currently in the trail, for the diagnostics summary. */
+    internal fun breadcrumbCount(): Int = synchronized(lock) { breadcrumbs.size }
+
+    internal fun isNetworkCaptureOn(): Boolean = synchronized(lock) { networkCaptureEnabled }
+
+    /** Upload one attachment to R2 via a presigned URL. Blocking — call off the main thread. */
+    internal fun uploadAttachment(
+        data: ByteArray,
+        kind: AttachmentKind,
+        contentType: String,
+        filename: String?,
+        annotated: Boolean,
+    ): Attachment {
+        val config = synchronized(lock) { configuration } ?: throw CatchDevError.NotStarted
+        return uploader.upload(data, kind, contentType, filename, annotated, config)
+    }
+
+    internal fun submit(
+        message: String,
+        type: ReportType = ReportType.FEEDBACK,
+        severity: Severity? = null,
+        area: String? = null,
+        contactEmail: String? = null,
+        attachments: List<Attachment> = emptyList(),
+        screenName: String? = null,
+        excluded: Set<DiagnosticId> = emptySet(),
+        imageData: ByteArray? = null,
+        callback: FeedbackClient.Callback,
+    ) {
         val config: Configuration?
         val snapshotUser: FeedbackUser?
         val snapshotMeta: Map<String, String>
         val snapshotEnv: String?
+        val snapshotBreadcrumbs: List<Breadcrumb>
+        val captureOn: Boolean
         synchronized(lock) {
             config = configuration
             snapshotUser = user
             snapshotMeta = metadata
             snapshotEnv = environment
+            snapshotBreadcrumbs = breadcrumbs.toList()
+            captureOn = networkCaptureEnabled
         }
         val context = appContext
         if (config == null || context == null) {
@@ -175,19 +246,42 @@ object CatchDev {
             callback.onResult(failure)
             return
         }
-        val report = FeedbackReport(message).apply {
-            this.email = snapshotUser?.email
-            this.userId = snapshotUser?.id
-            this.environment = snapshotEnv
-            this.metadata = snapshotMeta
-            this.platform = DeviceContext.PLATFORM
-            this.appVersion = DeviceContext.appVersion(context)
-            this.appBuild = DeviceContext.appBuild(context)
-            this.osVersion = DeviceContext.osVersion
-            this.device = DeviceContext.device
-            this.locale = DeviceContext.locale
-            this.imageData = imageData
-        }
+        val report =
+            FeedbackReport(message).apply {
+                this.type = type
+                this.severity = severity
+                this.area = area
+                val contact = contactEmail?.trim()
+                this.email = if (!contact.isNullOrEmpty()) contact else snapshotUser?.email
+                this.userId = snapshotUser?.id
+                this.environment = snapshotEnv
+                this.metadata = snapshotMeta
+                this.attachments = attachments
+                this.screenName = screenName
+                this.platform = DeviceContext.PLATFORM
+                this.appVersion = DeviceContext.appVersion(context)
+                this.appBuild = DeviceContext.appBuild(context)
+                this.osVersion = DeviceContext.osVersion
+                this.device = DeviceContext.device
+                this.locale = DeviceContext.locale
+                this.imageData = imageData
+                // Diagnostics: session is always attached; the rest honor user exclusions.
+                this.sessionId = SessionInfo.sessionId
+                this.breadcrumbs = snapshotBreadcrumbs
+                if (captureOn) this.failedRequests = CatchDevNetworkCapture.snapshot()
+                if (DiagnosticId.SCREEN in excluded) this.screenName = null
+                if (DiagnosticId.USER in excluded) this.userId = null
+                if (DiagnosticId.BREADCRUMBS in excluded) this.breadcrumbs = emptyList()
+                if (DiagnosticId.NETWORK in excluded) this.failedRequests = emptyList()
+                if (DiagnosticId.VERSION in excluded) {
+                    this.appVersion = null
+                    this.appBuild = null
+                }
+                if (DiagnosticId.DEVICE in excluded) {
+                    this.device = null
+                    this.osVersion = null
+                }
+            }
         client.send(report, config) { result ->
             notifyListener(result)
             callback.onResult(result)
@@ -226,13 +320,14 @@ object CatchDev {
                 }
 
                 override fun onActivityResumed(activity: Activity) {
-                    if (activity is ReporterActivity) return
+                    if (activity is ReporterActivity || activity is AnnotateActivity) return
                     currentActivity = WeakReference(activity)
+                    recordBreadcrumb(ScreenName.of(activity))
                     registerSensor()
                 }
 
                 override fun onActivityPaused(activity: Activity) {
-                    if (activity is ReporterActivity) return
+                    if (activity is ReporterActivity || activity is AnnotateActivity) return
                     unregisterSensor()
                 }
 
@@ -269,5 +364,14 @@ object CatchDev {
 
     private fun onShake() {
         if (isShakeToReportEnabled) presentReporter()
+    }
+
+    /** Append a visited screen to the bounded breadcrumb trail (no-op when disabled). */
+    private fun recordBreadcrumb(screen: String) {
+        synchronized(lock) {
+            if (!breadcrumbsEnabled) return
+            breadcrumbs.addLast(Breadcrumb(screen, Timestamps.now()))
+            while (breadcrumbs.size > BREADCRUMB_CAPACITY) breadcrumbs.removeFirst()
+        }
     }
 }

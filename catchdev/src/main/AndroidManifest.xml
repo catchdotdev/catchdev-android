@@ -10,5 +10,10 @@
             android:theme="@style/CatchDev.Theme.Reporter"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection|fontScale|density"
             android:windowSoftInputMode="stateHidden|adjustResize" />
+        <activity
+            android:name="dev.catchdev.AnnotateActivity"
+            android:exported="false"
+            android:theme="@style/CatchDev.Theme.Reporter"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection|fontScale|density" />
     </application>
 </manifest>
