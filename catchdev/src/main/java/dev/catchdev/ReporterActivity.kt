@@ -66,11 +66,16 @@ class ReporterActivity : Activity() {
     private lateinit var tabBug: Button
 
     private var loading = false
+    // Snapshot the global toggle ONCE for this reporter instance, so `buildContent` (which
+    // builds the lateinit contactField) and `send` (which reads it) can never disagree if a
+    // host flips the flag mid-lifecycle — that mismatch would crash on the uninitialized field.
+    private var contactFieldEnabled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenName = CatchDev.consumePendingScreenName()
+        contactFieldEnabled = CatchDev.isContactFieldEnabled
 
         rootFrame = FrameLayout(this).apply { setBackgroundColor(theme.bg) }
         rootFrame.addView(buildContent(), FrameLayout.LayoutParams(MATCH, MATCH))
@@ -132,7 +137,7 @@ class ReporterActivity : Activity() {
         body.addView(severitySection)
         body.addView(buildArea())
         body.addView(buildAttachments())
-        if (CatchDev.isContactFieldEnabled) body.addView(buildContact())
+        if (contactFieldEnabled) body.addView(buildContact())
         scroll.addView(body)
         column.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         column.addView(buildFooter())
@@ -465,6 +470,7 @@ class ReporterActivity : Activity() {
     }
 
     private fun startRecording() {
+        if (isFinishing || isDestroyed) return
         // Android screen recording requires the MediaProjection permission + a foreground
         // service; that flow is delivered separately. Surface a clear message for now.
         AlertDialog.Builder(this)
@@ -534,7 +540,7 @@ class ReporterActivity : Activity() {
         }
         setLoading(true)
         val pending = attachments.toList()
-        val contact = if (CatchDev.isContactFieldEnabled) contactField.text.toString() else null
+        val contact = if (contactFieldEnabled) contactField.text.toString() else null
         val type = reportType
         val sev = if (type == ReportType.BUG) severity else null
         val chosenArea = area
