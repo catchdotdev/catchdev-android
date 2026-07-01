@@ -193,6 +193,11 @@ object CatchDev {
         return name
     }
 
+    /** Test-only: seed a screenshot so the reporter shows an attachment without a live capture. */
+    internal fun setPendingScreenshotForTesting(bitmap: Bitmap) {
+        pendingScreenshot = bitmap
+    }
+
     /** Configured end-user id, for the reporter's "User ID" diagnostic row. */
     internal fun currentUserId(): String? = synchronized(lock) { user?.id }
 

@@ -1,22 +1,29 @@
 package dev.catchdev
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
+import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.hamcrest.CoreMatchers.containsString
 import org.hamcrest.CoreMatchers.equalTo
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -104,6 +111,46 @@ class ReporterActivityTest {
             tag("catchdev.reporter.send").perform(click())
             tag("catchdev.reporter.message").check(matches(isDisplayed()))
             assertNull(server.takeRequest(1, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun selectAreaUpdatesTheButton() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            onView(withText("Payments")).inRoot(isPlatformPopup()).perform(click())
+            tag("catchdev.reporter.area").check(matches(withText(containsString("Payments"))))
+        }
+    }
+
+    @Test
+    fun excludingDeviceDiagnosticOmitsItFromTheReport() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"x\"}"))
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.message").perform(typeText("No device please"), closeSoftKeyboard())
+            tag("catchdev.reporter.diagnostics").perform(scrollTo(), click())
+            tag("catchdev.reporter.diagnostics.toggle.device").perform(scrollTo(), click())
+            tag("catchdev.reporter.send").perform(click())
+
+            val request = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(request)
+            val body = request!!.body.readUtf8()
+            assertTrue(body.contains("name=\"message\""))
+            assertFalse("excluded device diagnostic must be dropped", body.contains("name=\"device\""))
+        }
+    }
+
+    @Test
+    fun screenshotIsAttachedAndAnnotateRoundTrips() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            // Tapping Screenshot opens the annotate screen only when a screenshot is attached.
+            tag("catchdev.reporter.tool.screenshot").perform(scrollTo(), click())
+            waitForTag("catchdev.annotate.done")
+            tag("catchdev.annotate.done").perform(click())
+            waitForTag("catchdev.reporter.message")
         }
     }
 
