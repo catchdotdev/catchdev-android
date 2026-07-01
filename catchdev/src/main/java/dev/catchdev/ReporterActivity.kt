@@ -24,7 +24,6 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
@@ -33,9 +32,10 @@ import java.util.concurrent.Executors
 /**
  * The shake-to-report sheet, rebuilt to the "Shake to report" design: report-type tabs, a
  * description with an auto-derived title, optional severity/area, multiple attachments
- * (screenshot/record/file) with annotation, an auto-attached diagnostics disclosure, and a
- * sticky Send with sending/success overlays. Self-contained programmatic Views so it works
- * in any host app on a translucent platform theme.
+ * (screenshot/record/file) with annotation, an optional contact field, and a sticky Send with
+ * sending/success overlays. Debugging context (device, OS, locale, timezone, session,
+ * breadcrumbs) is attached silently. Self-contained programmatic Views so it works in any host
+ * app on a translucent platform theme.
  */
 class ReporterActivity : Activity() {
     private val theme by lazy { ReporterColors.of(this) }
@@ -62,8 +62,6 @@ class ReporterActivity : Activity() {
     private lateinit var attachmentsRow: LinearLayout
     private lateinit var attachmentsScroll: HorizontalScrollView
     private lateinit var contactField: EditText
-    private lateinit var diagnosticsContainer: LinearLayout
-    private var diagnosticsBody: View? = null
     private lateinit var tabFeedback: Button
     private lateinit var tabBug: Button
 
@@ -134,10 +132,7 @@ class ReporterActivity : Activity() {
         body.addView(severitySection)
         body.addView(buildArea())
         body.addView(buildAttachments())
-        body.addView(buildContact())
-        diagnosticsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(section("", diagnosticsContainer))
-        buildDiagnostics()
+        if (CatchDev.isContactFieldEnabled) body.addView(buildContact())
         scroll.addView(body)
         column.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         column.addView(buildFooter())
@@ -303,88 +298,6 @@ class ReporterActivity : Activity() {
             tag = "catchdev.reporter.contact"
         }
         return section("Contact email", contactField, optional = true)
-    }
-
-    private fun buildDiagnostics() {
-        diagnosticsContainer.removeAllViews()
-        diagnosticsContainer.background = bordered(theme.elevated, theme.border, 14f)
-
-        val items = buildDiagnosticItems()
-        val active = { items.count { it.id !in excluded } }
-
-        val countLabel = TextView(this).apply {
-            setTextColor(theme.textMuted)
-            textSize = 11f
-        }
-        countLabel.text = "${active()} items"
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(13), dp(14), dp(13))
-            tag = "catchdev.reporter.diagnostics"
-            isClickable = true
-        }
-        val headTitle = TextView(this).apply {
-            text = "Included automatically"
-            setTextColor(theme.text)
-            textSize = 13.5f
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        header.addView(headTitle)
-        header.addView(countLabel, LinearLayout.LayoutParams(WRAP, WRAP).apply { setMargins(dp(8), 0, 0, 0) })
-        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val chevron = TextView(this).apply { text = "▾"; setTextColor(theme.textMuted) }
-        header.addView(chevron)
-        diagnosticsContainer.addView(header)
-
-        val bodyList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(dp(8), 0, dp(8), dp(8))
-        }
-        for (item in items) bodyList.addView(diagnosticRow(item) { countLabel.text = "${active()} items" })
-        diagnosticsContainer.addView(bodyList)
-        diagnosticsBody = bodyList
-
-        header.setOnClickListener {
-            val open = bodyList.visibility != View.VISIBLE
-            bodyList.visibility = if (open) View.VISIBLE else View.GONE
-            chevron.text = if (open) "▴" else "▾"
-        }
-    }
-
-    private fun diagnosticRow(item: DiagnosticItem, onChange: () -> Unit): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(9), dp(6), dp(9))
-        }
-        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        textColumn.addView(TextView(this).apply { text = item.title; setTextColor(theme.text); textSize = 13f })
-        textColumn.addView(TextView(this).apply {
-            text = item.value
-            setTextColor(theme.textMuted)
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            maxLines = 1
-        })
-        row.addView(textColumn, LinearLayout.LayoutParams(0, WRAP, 1f))
-        if (item.locked) {
-            row.addView(TextView(this).apply { text = "required"; setTextColor(theme.textFaint); textSize = 10f; typeface = Typeface.MONOSPACE })
-        } else {
-            @Suppress("DEPRECATION")
-            val toggle = Switch(this).apply {
-                isChecked = item.id !in excluded
-                tag = "catchdev.reporter.diagnostics.toggle.${item.id.wire}"
-                setOnCheckedChangeListener { _, checked ->
-                    if (checked) excluded.remove(item.id) else excluded.add(item.id)
-                    onChange()
-                }
-            }
-            row.addView(toggle)
-        }
-        return row
     }
 
     private fun buildFooter(): View {
@@ -610,24 +523,6 @@ class ReporterActivity : Activity() {
         }
     }
 
-    // MARK: - Diagnostics list
-
-    private fun buildDiagnosticItems(): List<DiagnosticItem> {
-        val items = mutableListOf<DiagnosticItem>()
-        screenName?.let { items.add(DiagnosticItem(DiagnosticId.SCREEN, "Current screen", it, false)) }
-        val version = listOfNotNull(DeviceContext.appVersion(this), DeviceContext.appBuild(this)?.let { "($it)" }).joinToString(" ")
-        if (version.isNotEmpty()) items.add(DiagnosticItem(DiagnosticId.VERSION, "App version", version, false))
-        items.add(DiagnosticItem(DiagnosticId.DEVICE, "Device & OS", "${DeviceContext.device} · ${DeviceContext.osVersion}", false))
-        CatchDev.currentUserId()?.let { items.add(DiagnosticItem(DiagnosticId.USER, "User ID", it, false)) }
-        val crumbs = CatchDev.breadcrumbCount()
-        if (crumbs > 0) items.add(DiagnosticItem(DiagnosticId.BREADCRUMBS, "Recent screens", "$crumbs breadcrumbs", false))
-        if (CatchDev.isNetworkCaptureOn()) {
-            items.add(DiagnosticItem(DiagnosticId.NETWORK, "Failed network calls", "${CatchDevNetworkCapture.snapshot().size}", false))
-        }
-        items.add(DiagnosticItem(DiagnosticId.SESSION, "Session ID", SessionInfo.sessionId, true))
-        return items
-    }
-
     // MARK: - Send
 
     private fun send() {
@@ -639,7 +534,7 @@ class ReporterActivity : Activity() {
         }
         setLoading(true)
         val pending = attachments.toList()
-        val contact = contactField.text.toString()
+        val contact = if (CatchDev.isContactFieldEnabled) contactField.text.toString() else null
         val type = reportType
         val sev = if (type == ReportType.BUG) severity else null
         val chosenArea = area

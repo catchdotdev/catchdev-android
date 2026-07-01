@@ -41,6 +41,7 @@ internal class FeedbackClient(
         report.platform?.let { form.addField("platform", it) }
         report.environment?.let { form.addField("environment", it) }
         report.locale?.let { form.addField("locale", it) }
+        report.timezone?.let { form.addField("timezone", it) }
         form.addField("sdk", report.sdk)
         form.addField("sdkVersion", report.sdkVersion)
         form.addField("time", report.time)

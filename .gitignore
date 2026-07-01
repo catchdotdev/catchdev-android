@@ -11,3 +11,6 @@ local.properties
 .cxx/
 *.apk
 *.keystore
+
+# Kotlin compiler daemon artifacts
+.kotlin/

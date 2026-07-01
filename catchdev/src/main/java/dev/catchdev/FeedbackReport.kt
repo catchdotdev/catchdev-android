@@ -24,6 +24,7 @@ internal class FeedbackReport(val message: String) {
     var environment: String? = null
     var screenName: String? = null
     var locale: String? = null
+    var timezone: String? = null
     var sdk: String = SdkInfo.NAME
     var sdkVersion: String = SdkInfo.VERSION
     var time: String = isoNow()

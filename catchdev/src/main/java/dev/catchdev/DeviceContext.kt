@@ -3,6 +3,7 @@ package dev.catchdev
 import android.content.Context
 import android.os.Build
 import java.util.Locale
+import java.util.TimeZone
 
 /** Best-effort device / app context collected at submit time. */
 internal object DeviceContext {
@@ -31,6 +32,10 @@ internal object DeviceContext {
 
     val locale: String
         get() = Locale.getDefault().toLanguageTag()
+
+    /** IANA timezone identifier, e.g. "America/New_York". */
+    val timezone: String
+        get() = TimeZone.getDefault().id
 
     private fun packageInfo(context: Context) =
         try {

@@ -54,6 +54,8 @@ object CatchDev {
     private val breadcrumbs = ArrayDeque<Breadcrumb>()
 
     private var shakeEnabled = true
+    private var contactFieldEnabled = false
+    private var screenshotAttachmentEnabled = true
     private var installed = false
     private var presenting = false
     private var reporterAlive = false
@@ -89,6 +91,14 @@ object CatchDev {
     @JvmStatic
     fun setUser(id: String?, email: String?) = synchronized(lock) { user = FeedbackUser(id, email) }
 
+    /**
+     * Set (or clear) just the end user's email — a first-class way to pre-fill the report's
+     * contact address without prompting. Used as the report email whenever the in-reporter
+     * Contact field is hidden or left blank. Preserves any previously set user id.
+     */
+    @JvmStatic
+    fun setUserEmail(email: String?) = synchronized(lock) { user = FeedbackUser(user?.id, email) }
+
     /** Replace all custom metadata. Use [putMetadata] to add/update a single key. */
     @JvmStatic
     fun setMetadata(metadata: Map<String, String>) = synchronized(lock) { this.metadata = metadata }
@@ -113,6 +123,26 @@ object CatchDev {
             synchronized(lock) { shakeEnabled = value }
             shakeDetector?.isEnabled = value
         }
+
+    /**
+     * Whether the reporter shows the **Contact email** field. Defaults to `false` — most apps
+     * identify the user via [setUser] / [setUserEmail] instead of asking again. When shown, a
+     * non-empty entry overrides the configured user email.
+     */
+    @JvmStatic
+    var isContactFieldEnabled: Boolean
+        get() = synchronized(lock) { contactFieldEnabled }
+        set(value) = synchronized(lock) { contactFieldEnabled = value }
+
+    /**
+     * Whether a screenshot of the screen that spawned the reporter is automatically attached.
+     * Defaults to `true`. Disable for apps that never want an auto-capture (the user can still
+     * add one with the Screenshot tool).
+     */
+    @JvmStatic
+    var isScreenshotAttachmentEnabled: Boolean
+        get() = synchronized(lock) { screenshotAttachmentEnabled }
+        set(value) = synchronized(lock) { screenshotAttachmentEnabled = value }
 
     /** Print SDK diagnostics to logcat (tag `CatchDev`). Off by default. */
     @JvmStatic
@@ -166,8 +196,7 @@ object CatchDev {
                 return@post
             }
             pendingScreenName = ScreenName.of(activity)
-            ScreenshotCapturer.capture(activity) { bitmap ->
-                pendingScreenshot = bitmap
+            val launch = {
                 try {
                     activity.startActivity(Intent(activity, ReporterActivity::class.java))
                 } catch (e: Exception) {
@@ -175,6 +204,15 @@ object CatchDev {
                     synchronized(lock) { presenting = false }
                     Log.w(TAG, "presentReporter(): failed to launch reporter: ${e.message}")
                 }
+            }
+            if (synchronized(lock) { screenshotAttachmentEnabled }) {
+                ScreenshotCapturer.capture(activity) { bitmap ->
+                    pendingScreenshot = bitmap
+                    launch()
+                }
+            } else {
+                pendingScreenshot = null
+                launch()
             }
         }
     }
@@ -271,6 +309,7 @@ object CatchDev {
                 this.osVersion = DeviceContext.osVersion
                 this.device = DeviceContext.device
                 this.locale = DeviceContext.locale
+                this.timezone = DeviceContext.timezone
                 this.imageData = imageData
                 // Diagnostics: session is always attached; the rest honor user exclusions.
                 this.sessionId = SessionInfo.sessionId

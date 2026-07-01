@@ -23,7 +23,6 @@ import org.hamcrest.CoreMatchers.containsString
 import org.hamcrest.CoreMatchers.equalTo
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -124,19 +123,20 @@ class ReporterActivityTest {
     }
 
     @Test
-    fun excludingDeviceDiagnosticOmitsItFromTheReport() {
+    fun reportIncludesSilentDiagnostics() {
         server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"x\"}"))
         ActivityScenario.launch(ReporterActivity::class.java).use {
-            tag("catchdev.reporter.message").perform(typeText("No device please"), closeSoftKeyboard())
-            tag("catchdev.reporter.diagnostics").perform(scrollTo(), click())
-            tag("catchdev.reporter.diagnostics.toggle.device").perform(scrollTo(), click())
+            tag("catchdev.reporter.message").perform(typeText("hello"), closeSoftKeyboard())
             tag("catchdev.reporter.send").perform(click())
 
             val request = server.takeRequest(5, TimeUnit.SECONDS)
             assertNotNull(request)
             val body = request!!.body.readUtf8()
+            // Diagnostics are attached automatically now (no toggle UI): device, timezone, session.
             assertTrue(body.contains("name=\"message\""))
-            assertFalse("excluded device diagnostic must be dropped", body.contains("name=\"device\""))
+            assertTrue("device is attached silently", body.contains("name=\"device\""))
+            assertTrue("timezone is attached silently", body.contains("name=\"timezone\""))
+            assertTrue("session id is attached silently", body.contains("catchdev.sessionId"))
         }
     }
 

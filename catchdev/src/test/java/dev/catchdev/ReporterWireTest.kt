@@ -56,6 +56,18 @@ class ReporterWireTest {
     }
 
     @Test
+    fun encodesLocaleAndTimezone() {
+        val client = FeedbackClient(boundaryProvider = { "B" })
+        val report = FeedbackReport("x").apply {
+            locale = "en-US"
+            timezone = "America/New_York"
+        }
+        val body = String(client.buildBody(report).encoded(), Charsets.UTF_8)
+        assertTrue(body.contains("name=\"locale\"\r\n\r\nen-US"))
+        assertTrue(body.contains("name=\"timezone\"\r\n\r\nAmerica/New_York"))
+    }
+
+    @Test
     fun attachmentsJsonEncodesEntries() {
         val report =
             FeedbackReport("x").apply {
