@@ -11,7 +11,9 @@ import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.action.ViewActions.typeText
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
@@ -52,6 +54,7 @@ class ReporterActivityTest {
     @After
     fun tearDown() {
         server.shutdown()
+        CatchDev.isContactFieldEnabled = false // reset the global toggle between tests
     }
 
     @Test
@@ -151,6 +154,39 @@ class ReporterActivityTest {
             waitForTag("catchdev.annotate.done")
             tag("catchdev.annotate.done").perform(click())
             waitForTag("catchdev.reporter.message")
+        }
+    }
+
+    @Test
+    fun autoTitleAppearsOnceEnoughIsTyped() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.message")
+                .perform(typeText("The settings page never loads my profile"), closeSoftKeyboard())
+            tag("catchdev.reporter.title").check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun recordShowsComingSoonDialogAndKeepsReporterOpen() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.tool.record").perform(scrollTo(), click())
+            // Android recording is deferred → a clear "coming soon" dialog, NOT a broken/dismissed screen.
+            onView(withText(containsString("coming to the Android SDK")))
+                .inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withText("OK")).inRoot(isDialog()).perform(click())
+            // The reporter stays open + interactive.
+            tag("catchdev.reporter.message").check(matches(isDisplayed()))
+        }
+    }
+
+    @Test
+    fun contactFieldIsHiddenByDefaultAndShownWhenEnabled() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.contact").check(doesNotExist())
+        }
+        CatchDev.isContactFieldEnabled = true
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.contact").perform(scrollTo()).check(matches(isDisplayed()))
         }
     }
 
