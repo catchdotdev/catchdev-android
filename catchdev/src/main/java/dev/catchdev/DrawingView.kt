@@ -48,7 +48,9 @@ class DrawingView
             isAntiAlias = true
         }
         private val fillPaint = Paint().apply { style = Paint.Style.FILL; isAntiAlias = true }
-        private val blurPaint = Paint().apply { color = Color.argb(90, 128, 128, 128) }
+        // OPAQUE redaction: a translucent overlay leaves sensitive content readable in the
+        // flattened JPEG, so "blur" fully covers the region (an irreversible redaction bar).
+        private val blurPaint = Paint().apply { color = Color.rgb(24, 24, 27) }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val x = event.x

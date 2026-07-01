@@ -36,6 +36,7 @@ class AnnotateActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         source = AnnotateBridge.input
+        AnnotateBridge.input = null // don't retain a full-screen bitmap past this read
         val shot = source
         if (shot == null) {
             finish()

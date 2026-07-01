@@ -7,7 +7,9 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -24,6 +26,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
@@ -84,6 +87,35 @@ class ReporterActivity : Activity() {
         if (loading) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uploadExecutor.shutdown()
+    }
+
+    private fun queryFileMeta(uri: Uri): Pair<String, Long?> {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        var size: Long? = null
+        try {
+            contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        } catch (e: Exception) {
+            // Fall back to the URI-derived name + unknown size.
+        }
+        return name to size
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     // MARK: - Build UI
@@ -548,11 +580,32 @@ class ReporterActivity : Activity() {
             }
             REQ_FILE -> if (resultCode == RESULT_OK) {
                 val uri = data?.data ?: return
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "file"
                 val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
-                refreshAttachments()
+                // Read off the main thread (avoids an ANR), size-cap BEFORE reading into
+                // memory (avoids OOM), and guard against unreadable/removed files.
+                uploadExecutor.execute {
+                    val (name, size) = queryFileMeta(uri)
+                    if (size != null && size > MAX_FILE_BYTES) {
+                        runOnUiThread { if (!isFinishing) toast("That file is too large (max 25 MB).") }
+                        return@execute
+                    }
+                    val bytes = try {
+                        contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    } catch (e: Exception) {
+                        null
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        when {
+                            bytes == null -> toast("Couldn’t read that file.")
+                            bytes.size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
+                            else -> {
+                                attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
+                                refreshAttachments()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -601,7 +654,7 @@ class ReporterActivity : Activity() {
                 CatchDev.submit(
                     message = message, type = type, severity = sev, area = chosenArea,
                     contactEmail = contact, attachments = uploaded, screenName = name,
-                    excluded = excludedSnapshot,
+                    excluded = excludedSnapshot, reportId = reportId,
                     callback = { result ->
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
@@ -737,6 +790,7 @@ class ReporterActivity : Activity() {
         const val OVERLAY_TAG = "catchdev.reporter.overlay"
         const val REQ_ANNOTATE = 7001
         const val REQ_FILE = 7002
+        const val MAX_FILE_BYTES = 25 * 1024 * 1024
 
         fun deriveTitle(text: String): String? {
             val trimmed = text.trim().replace(Regex("\\s+"), " ")

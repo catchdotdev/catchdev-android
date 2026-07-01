@@ -80,6 +80,8 @@ internal class AttachmentUploader {
                 doOutput = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
+                // Stream the known-length body instead of buffering a second in-memory copy.
+                setFixedLengthStreamingMode(data.size)
                 setRequestProperty("Content-Type", contentType)
                 setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
             }

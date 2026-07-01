@@ -227,6 +227,7 @@ object CatchDev {
         attachments: List<Attachment> = emptyList(),
         screenName: String? = null,
         excluded: Set<DiagnosticId> = emptySet(),
+        reportId: String? = null,
         imageData: ByteArray? = null,
         callback: FeedbackClient.Callback,
     ) {
@@ -253,6 +254,7 @@ object CatchDev {
         }
         val report =
             FeedbackReport(message).apply {
+                reportId?.let { this.reportId = it }
                 this.type = type
                 this.severity = severity
                 this.area = area
