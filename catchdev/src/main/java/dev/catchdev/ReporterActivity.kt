@@ -454,6 +454,12 @@ class ReporterActivity : Activity() {
     private fun thumbnail(attachment: PendingAttachment, index: Int): View {
         val card = FrameLayout(this).apply {
             background = rounded(theme.mutedBg, 12f)
+            // Without a border a light screenshot is indistinguishable from the sheet behind it —
+            // the thumbnail reads as floating in space. It has to be the FOREGROUND, not the
+            // background: Android draws a View's background *under* its children, so a border on
+            // the background would be painted over by the screenshot ImageView. (iOS gets this
+            // for free — CALayer renders its border above its sublayers.)
+            foreground = bordered(Color.TRANSPARENT, theme.border, 12f)
             tag = "catchdev.reporter.attachment.$index"
             layoutParams = LinearLayout.LayoutParams(dp(74), dp(98)).apply { setMargins(0, 0, dp(10), 0) }
         }
@@ -467,7 +473,9 @@ class ReporterActivity : Activity() {
                 card.addView(img, FrameLayout.LayoutParams(MATCH, MATCH))
             }
             AttachmentKind.RECORDING -> {
-                card.setBackgroundColor(Color.parseColor("#18181b"))
+                // `setBackgroundColor` would REPLACE the rounded drawable with a flat colour and
+                // square off the corners — keep the shape, just recolour it.
+                card.background = rounded(Color.parseColor("#18181b"), 12f)
                 card.addView(TextView(this).apply { text = "▶"; setTextColor(Color.WHITE); gravity = Gravity.CENTER }, FrameLayout.LayoutParams(MATCH, MATCH))
             }
             AttachmentKind.FILE -> {
