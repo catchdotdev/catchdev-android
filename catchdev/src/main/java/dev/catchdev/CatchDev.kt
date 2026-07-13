@@ -64,6 +64,14 @@ object CatchDev {
 
     private var shakeEnabled = true
     private var contactFieldEnabled = false
+
+    /** The built-in area list used when the host doesn't set its own. */
+    @JvmField
+    val DEFAULT_AREAS: List<String> = listOf("Login", "Payments", "Performance", "Other")
+
+    // Declared after DEFAULT_AREAS on purpose: an `object`'s property initializers run in
+    // declaration order, so referencing it earlier would leave this null at class-init time.
+    private var areaList: List<String> = DEFAULT_AREAS
     private var screenshotAttachmentEnabled = true
     private var installed = false
     private var presenting = false
@@ -151,6 +159,21 @@ object CatchDev {
     var isContactFieldEnabled: Boolean
         get() = synchronized(lock) { contactFieldEnabled }
         set(value) = synchronized(lock) { contactFieldEnabled = value }
+
+    /**
+     * The areas offered by the reporter's **Area** picker, in the order shown.
+     *
+     * Defaults to [DEFAULT_AREAS]. Set your own to match how your app is actually divided
+     * (`["Checkout", "Search", "Profile", …]`); the picker scrolls, so a long list is fine.
+     * Set an **empty list** to hide the Area field entirely.
+     *
+     * Area stays optional either way — the picker offers a "None" row.
+     */
+    @JvmStatic
+    var areas: List<String>
+        get() = synchronized(lock) { areaList }
+        // Blank entries would render as an unpickable empty row.
+        set(value) = synchronized(lock) { areaList = value.filter { it.isNotBlank() } }
 
     /**
      * Whether a screenshot of the screen that spawned the reporter is automatically attached

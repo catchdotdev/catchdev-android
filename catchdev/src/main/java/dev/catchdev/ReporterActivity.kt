@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.NumberPicker
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -69,12 +70,17 @@ class ReporterActivity : Activity() {
     // builds the lateinit contactField) and `send` (which reads it) can never disagree if a
     // host flips the flag mid-lifecycle — that mismatch would crash on the uninitialized field.
     private var contactFieldEnabled = false
+    // Snapshotted for the same reason: `buildContent` decides whether the Area field exists at
+    // all, and `showAreaMenu` fills the wheel. A host mutating the list mid-presentation must
+    // not leave a field whose picker has nothing in it.
+    private var areas: List<String> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenName = CatchDev.consumePendingScreenName()
         contactFieldEnabled = CatchDev.isContactFieldEnabled
+        areas = CatchDev.areas
 
         rootFrame = FrameLayout(this).apply { setBackgroundColor(theme.bg) }
         rootFrame.addView(buildContent(), FrameLayout.LayoutParams(MATCH, MATCH))
@@ -134,7 +140,8 @@ class ReporterActivity : Activity() {
         body.addView(buildDescription())
         severitySection = buildSeverity()
         body.addView(severitySection)
-        body.addView(buildArea())
+        // A host that supplies no areas gets no Area field — an empty picker is worse than none.
+        if (areas.isNotEmpty()) body.addView(buildArea())
         body.addView(buildAttachments())
         if (contactFieldEnabled) body.addView(buildContact())
         scroll.addView(body)
@@ -349,60 +356,71 @@ class ReporterActivity : Activity() {
     }
 
     /**
-     * Bottom-anchored area selector. Replaces the `PopupMenu`, which floated over the Area
-     * field it belonged to. Built from plain Views on a bottom-gravity [Dialog] so the SDK
-     * stays free of the Material bottom-sheet dependency.
+     * Bottom-anchored area selector: a [NumberPicker] wheel with a Cancel/Done bar — the twin of
+     * the iOS `UIPickerView` sheet. Replaces the `PopupMenu`, which floated over the Area field
+     * it belonged to. Plain Views on a bottom-gravity [Dialog], so the SDK stays free of the
+     * Material bottom-sheet dependency.
+     *
+     * A wheel always has a value under the indicator, so "no area" has to be an explicit row:
+     * index 0 is a synthetic [NONE_AREA]. Selection commits on **Done**; Cancel leaves the
+     * previous value untouched.
      */
     private fun showAreaMenu() {
-        val options = listOf("Login", "Payments", "Performance", "Other")
+        // rows[0] is the synthetic None, so a real area is rows[value] for value > 0.
+        val rows = listOf(NONE_AREA) + areas
         val dialog = Dialog(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(theme.bg, 20f)
-            setPadding(0, dp(8), 0, dp(8))
         }
 
-        col.addView(TextView(this).apply {
-            text = "Area"
+        val wheel = NumberPicker(this).apply {
+            minValue = 0
+            maxValue = rows.size - 1
+            displayedValues = rows.toTypedArray()
+            wrapSelectorWheel = false
+            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS // no keyboard entry
+            value = area?.let { rows.indexOf(it).takeIf { i -> i > 0 } } ?: 0
+            tag = "catchdev.reporter.area.wheel"
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        fun barButton(label: String, id: String, bold: Boolean, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
             textSize = 16f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(theme.text)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(12))
-        })
-
-        fun row(label: String, id: String, destructive: Boolean, selected: Boolean, onPick: () -> Unit) {
-            col.addView(View(this).apply {
-                setBackgroundColor(theme.borderSoft)
-                layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))
-            })
-            col.addView(Button(this).apply {
-                text = if (selected) "$label  ✓" else label
-                isAllCaps = false
+            background = null
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setTextColor(if (bold) theme.text else theme.textMuted)
+            tag = id
+            setOnClickListener { onClick() }
+        }
+        bar.addView(barButton("Cancel", "catchdev.reporter.area.cancel", bold = false) { dialog.dismiss() })
+        bar.addView(
+            TextView(this).apply {
+                text = "Area"
                 textSize = 16f
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                setPadding(dp(20), 0, dp(20), 0)
-                minHeight = dp(52)
-                background = null
-                setTextColor(if (destructive) Color.parseColor("#ef4444") else theme.text)
-                tag = id
-                setOnClickListener {
-                    onPick()
-                    dialog.dismiss()
-                }
-            }, LinearLayout.LayoutParams(MATCH, dp(52)))
-        }
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(theme.text)
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(0, WRAP, 1f), // spacer: pushes Done to the trailing edge
+        )
+        bar.addView(
+            barButton("Done", "catchdev.reporter.area.done", bold = true) {
+                // Row 0 is None -> clear the area.
+                selectArea(if (wheel.value == 0) null else rows[wheel.value])
+                dialog.dismiss()
+            },
+        )
 
-        for (name in options) {
-            row(name, "catchdev.reporter.area.${name.lowercase()}", destructive = false, selected = name == area) {
-                selectArea(name)
-            }
-        }
-        if (area != null) {
-            row("Clear", "catchdev.reporter.area.clear", destructive = true, selected = false) {
-                selectArea(null)
-            }
-        }
+        col.addView(bar)
+        col.addView(View(this).apply { setBackgroundColor(theme.borderSoft) }, LinearLayout.LayoutParams(MATCH, dp(1)))
+        col.addView(wheel, LinearLayout.LayoutParams(MATCH, WRAP).apply { gravity = Gravity.CENTER })
 
         dialog.setContentView(col)
         dialog.window?.apply {
@@ -758,6 +776,9 @@ class ReporterActivity : Activity() {
         const val REQ_ANNOTATE = 7001
         const val REQ_FILE = 7002
         const val MAX_FILE_BYTES = 25 * 1024 * 1024
+
+        /** Synthetic first wheel row. Area is optional, and a wheel cannot express "nothing". */
+        const val NONE_AREA = "None"
 
     }
 }

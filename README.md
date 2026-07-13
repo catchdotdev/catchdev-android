@@ -84,6 +84,12 @@ CatchDev.setUser(id, email)                     // attach an end-user identity
 CatchDev.setMetadata(mapOf("screen" to "Cart")) // custom key/values
 CatchDev.setEnvironment("production")           // tag the environment
 CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
+
+// The areas offered by the reporter's "Area" picker. Defaults to
+// CatchDev.DEFAULT_AREAS (Login / Payments / Performance / Other). The picker is a
+// scrolling wheel, so a long list is fine. Area stays optional — the wheel has a
+// "None" row. Set an empty list to hide the Area field entirely.
+CatchDev.areas = listOf("Checkout", "Search", "Profile", "Notifications")
 CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
 CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback
 CatchDev.presentReporter()                      // open the reporter manually
