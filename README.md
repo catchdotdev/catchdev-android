@@ -108,16 +108,38 @@ Fields: message, screenshot (file), email?, userId?, appVersion, appBuild, osVer
 
 CatchDev collects the feedback text, a screenshot of the current screen, and basic device
 info (model, OS version, SDK version, locale) **only when the user initiates a report**
-(shake or `presentReporter()`). It is sent over HTTPS to your catch.dev endpoint and not
-stored on device. In **Play Console → Data safety**, declare *User-generated content* (and
-*Device or other IDs* if you set a user id). Secure (`FLAG_SECURE`) screens are skipped.
+(shake or `presentReporter()`). It is sent over HTTPS to your catch.dev endpoint. A report is
+held in the app's **private internal storage** (`filesDir/catchdev/outbox`) from the moment the
+user taps Send until the backend acknowledges it — that's what makes an offline report
+survive — and is deleted immediately on delivery. In **Play Console → Data safety**, declare
+*User-generated content* (and *Device or other IDs* if you set a user id). Secure
+(`FLAG_SECURE`) screens are skipped.
+
+## Offline support
+
+Send never fails because the device is offline. The report and its attachments are written to
+disk **before** any network call, so tapping Send while offline shows "Saved — we'll send it
+when you're back online" and the SDK delivers it when connectivity returns (or on the next
+`CatchDev.start()`). Reports carry a client-generated idempotency key, so a retry can't create
+a duplicate. The queue is capped at 50 reports / 50 MB, evicting the oldest first.
+`OnFeedbackSentListener` fires only on **actual delivery**, not when a report is queued.
+
+## Permissions
+
+The library manifest declares two permissions, both merged into your app automatically:
+
+| Permission | Why |
+|---|---|
+| `INTERNET` | send reports to the catch.dev API |
+| `ACCESS_NETWORK_STATE` | detect that the network is back, to flush reports queued offline |
 
 ## Platform support
 
 | Platform | Status |
 |---|---|
 | Android / Wear (API 24+) | ✅ |
-| Native crash capture, offline queue | ⏳ planned |
+| Offline queue (durable, survives app kill) | ✅ |
+| Native crash capture | ⏳ planned |
 
 ## Development
 

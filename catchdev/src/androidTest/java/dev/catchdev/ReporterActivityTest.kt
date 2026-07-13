@@ -14,7 +14,6 @@ import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
-import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -49,6 +48,9 @@ class ReporterActivityTest {
         server.start()
         val context = ApplicationProvider.getApplicationContext<Context>()
         CatchDev.start(context, "test-key", server.url("/").toString().trimEnd('/'))
+        // Hermetic launches: a report left queued by an earlier test would otherwise flush into
+        // this test's MockWebServer (the outbox is durable across the whole app process).
+        CatchDev.clearOutboxForTesting()
     }
 
     @After
@@ -120,7 +122,9 @@ class ReporterActivityTest {
     fun selectAreaUpdatesTheButton() {
         ActivityScenario.launch(ReporterActivity::class.java).use {
             tag("catchdev.reporter.area").perform(scrollTo(), click())
-            onView(withText("Payments")).inRoot(isPlatformPopup()).perform(click())
+            // The picker is a bottom-anchored Dialog (not a PopupWindow), so its root is a
+            // dialog root — `isPlatformPopup()` only ever matches a PopupWindow decor view.
+            onView(withText("Payments")).inRoot(isDialog()).perform(click())
             tag("catchdev.reporter.area").check(matches(withText(containsString("Payments"))))
         }
     }
@@ -154,15 +158,6 @@ class ReporterActivityTest {
             waitForTag("catchdev.annotate.done")
             tag("catchdev.annotate.done").perform(click())
             waitForTag("catchdev.reporter.message")
-        }
-    }
-
-    @Test
-    fun autoTitleAppearsOnceEnoughIsTyped() {
-        ActivityScenario.launch(ReporterActivity::class.java).use {
-            tag("catchdev.reporter.message")
-                .perform(typeText("The settings page never loads my profile"), closeSoftKeyboard())
-            tag("catchdev.reporter.title").check(matches(isDisplayed()))
         }
     }
 

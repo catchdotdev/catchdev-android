@@ -59,6 +59,14 @@ internal class FeedbackClient(
         }
     }
 
+    /**
+     * POST the report and return the backend's feedback id. Blocking; throws [CatchDevError]
+     * ([CatchDevError.Server] for a non-2xx, [CatchDevError.Transport] otherwise). Used by the
+     * outbox delivery loop, which needs the failure kind to decide "retry later" vs "give up".
+     */
+    fun sendBlocking(report: FeedbackReport, configuration: Configuration): String =
+        perform(report, configuration, retriesRemaining = 1)
+
     private fun perform(
         report: FeedbackReport,
         configuration: Configuration,

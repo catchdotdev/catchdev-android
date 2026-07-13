@@ -2,6 +2,7 @@ package dev.catchdev
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -21,7 +22,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -55,7 +55,6 @@ class ReporterActivity : Activity() {
     // Views
     private lateinit var rootFrame: FrameLayout
     private lateinit var description: EditText
-    private lateinit var titlePreview: TextView
     private lateinit var severitySection: View
     private val severityButtons = mutableMapOf<Severity, Button>()
     private lateinit var areaButton: Button
@@ -209,24 +208,13 @@ class ReporterActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     drafts[reportType] = s?.toString() ?: ""
-                    updateTitlePreview()
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             })
         }
         box.addView(description, FrameLayout.LayoutParams(MATCH, WRAP))
-        titlePreview = TextView(this).apply {
-            setTextColor(theme.textMuted)
-            textSize = 12f
-            visibility = View.GONE
-            tag = "catchdev.reporter.title"
-            setPadding(0, dp(8), 0, 0)
-        }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(box)
-        col.addView(titlePreview)
-        return section("", col)
+        return section("", box)
     }
 
     private fun buildSeverity(): View {
@@ -336,7 +324,6 @@ class ReporterActivity : Activity() {
     private fun refreshForTab() {
         description.setText(drafts[reportType])
         description.hint = if (reportType == ReportType.BUG) "What happened? What did you expect?" else "What would make this better?"
-        updateTitlePreview()
         severitySection.visibility = if (reportType == ReportType.BUG) View.VISIBLE else View.GONE
         styleTab(tabFeedback, reportType == ReportType.FEEDBACK)
         styleTab(tabBug, reportType == ReportType.BUG)
@@ -345,16 +332,6 @@ class ReporterActivity : Activity() {
     private fun styleTab(button: Button, selected: Boolean) {
         button.background = if (selected) rounded(theme.bg, 8f) else null
         button.setTextColor(if (selected) theme.text else theme.textMuted)
-    }
-
-    private fun updateTitlePreview() {
-        val title = deriveTitle(description.text.toString())
-        if (title != null) {
-            titlePreview.text = "TITLE  “$title” · auto"
-            titlePreview.visibility = View.VISIBLE
-        } else {
-            titlePreview.visibility = View.GONE
-        }
     }
 
     private fun selectSeverity(sev: Severity) {
@@ -371,18 +348,75 @@ class ReporterActivity : Activity() {
         }
     }
 
+    /**
+     * Bottom-anchored area selector. Replaces the `PopupMenu`, which floated over the Area
+     * field it belonged to. Built from plain Views on a bottom-gravity [Dialog] so the SDK
+     * stays free of the Material bottom-sheet dependency.
+     */
     private fun showAreaMenu() {
-        val menu = PopupMenu(this, areaButton)
         val options = listOf("Login", "Payments", "Performance", "Other")
-        options.forEachIndexed { i, name -> menu.menu.add(0, i, i, name) }
-        if (area != null) menu.menu.add(0, 99, 99, "Clear")
-        menu.setOnMenuItemClickListener { item ->
-            area = if (item.itemId == 99) null else options[item.itemId]
-            areaButton.text = area ?: "Choose an area"
-            areaButton.setTextColor(if (area == null) theme.textFaint else theme.text)
-            true
+        val dialog = Dialog(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(theme.bg, 20f)
+            setPadding(0, dp(8), 0, dp(8))
         }
-        menu.show()
+
+        col.addView(TextView(this).apply {
+            text = "Area"
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(theme.text)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(12))
+        })
+
+        fun row(label: String, id: String, destructive: Boolean, selected: Boolean, onPick: () -> Unit) {
+            col.addView(View(this).apply {
+                setBackgroundColor(theme.borderSoft)
+                layoutParams = LinearLayout.LayoutParams(MATCH, dp(1))
+            })
+            col.addView(Button(this).apply {
+                text = if (selected) "$label  ✓" else label
+                isAllCaps = false
+                textSize = 16f
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding(dp(20), 0, dp(20), 0)
+                minHeight = dp(52)
+                background = null
+                setTextColor(if (destructive) Color.parseColor("#ef4444") else theme.text)
+                tag = id
+                setOnClickListener {
+                    onPick()
+                    dialog.dismiss()
+                }
+            }, LinearLayout.LayoutParams(MATCH, dp(52)))
+        }
+
+        for (name in options) {
+            row(name, "catchdev.reporter.area.${name.lowercase()}", destructive = false, selected = name == area) {
+                selectArea(name)
+            }
+        }
+        if (area != null) {
+            row("Clear", "catchdev.reporter.area.clear", destructive = true, selected = false) {
+                selectArea(null)
+            }
+        }
+
+        dialog.setContentView(col)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(MATCH, WRAP)
+            setGravity(Gravity.BOTTOM)
+        }
+        dialog.show()
+    }
+
+    private fun selectArea(value: String?) {
+        area = value
+        areaButton.text = value ?: "Choose an area"
+        areaButton.setTextColor(if (value == null) theme.textFaint else theme.text)
     }
 
     // MARK: - Attachments
@@ -539,7 +573,10 @@ class ReporterActivity : Activity() {
             return
         }
         setLoading(true)
-        val pending = attachments.toList()
+        // Snapshot the attachment bytes on the main thread (annotation mutates them there), then
+        // hand them to submit(), which persists report + bytes to the outbox BEFORE any network
+        // call. Offline is therefore a durable "queued", not a failure.
+        val blobs = attachments.map { PendingBlob(it.kind, it.contentType, it.filename, it.annotated, it.data) }
         val contact = if (contactFieldEnabled) contactField.text.toString() else null
         val type = reportType
         val sev = if (type == ReportType.BUG) severity else null
@@ -548,29 +585,22 @@ class ReporterActivity : Activity() {
         val name = screenName
 
         uploadExecutor.execute {
-            try {
-                val uploaded = pending.map {
-                    CatchDev.uploadAttachment(it.data, it.kind, it.contentType, it.filename, it.annotated)
-                }
-                CatchDev.submit(
-                    message = message, type = type, severity = sev, area = chosenArea,
-                    contactEmail = contact, attachments = uploaded, screenName = name,
-                    excluded = excludedSnapshot, reportId = reportId,
-                    callback = { result ->
-                        runOnUiThread {
-                            if (isFinishing || isDestroyed) return@runOnUiThread
-                            result.fold(
-                                onSuccess = { id -> showSuccess(id.ifEmpty { reportId }) },
-                                onFailure = { setLoading(false); presentError(it) },
-                            )
-                        }
-                    },
-                )
-            } catch (error: Throwable) {
+            CatchDev.submit(
+                message = message, type = type, severity = sev, area = chosenArea,
+                contactEmail = contact, attachments = blobs, screenName = name,
+                excluded = excludedSnapshot, reportId = reportId,
+            ) { outcome ->
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    setLoading(false)
-                    presentError(error)
+                    when (outcome) {
+                        is OutboxDelivery.Outcome.Delivered ->
+                            showSuccess(outcome.feedbackId.ifEmpty { reportId })
+                        OutboxDelivery.Outcome.Queued -> showQueued()
+                        is OutboxDelivery.Outcome.Rejected -> {
+                            setLoading(false)
+                            presentError(outcome.error)
+                        }
+                    }
                 }
             }
         }
@@ -602,7 +632,36 @@ class ReporterActivity : Activity() {
         rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
     }
 
-    private fun showSuccess(id: String) {
+    private fun showSuccess(id: String) =
+        showOutcome(
+            title = "Report sent",
+            detail = id,
+            monospaceDetail = true,
+            iconTag = "catchdev.reporter.success",
+            doneTag = "catchdev.reporter.success.done",
+        )
+
+    /**
+     * The report is durably on disk but not delivered yet (offline / server unreachable). That's
+     * a SUCCESS from the user's point of view — the SDK will send it on reconnect — so it gets
+     * the success overlay, never the "Couldn't send report" error.
+     */
+    private fun showQueued() =
+        showOutcome(
+            title = "Saved",
+            detail = "We’ll send it when you’re back online.",
+            monospaceDetail = false,
+            iconTag = "catchdev.reporter.queued",
+            doneTag = "catchdev.reporter.queued.done",
+        )
+
+    private fun showOutcome(
+        title: String,
+        detail: String,
+        monospaceDetail: Boolean,
+        iconTag: String,
+        doneTag: String,
+    ) {
         removeOverlay()
         loading = false
         val overlay = LinearLayout(this).apply {
@@ -613,20 +672,27 @@ class ReporterActivity : Activity() {
             tag = OVERLAY_TAG
             setPadding(dp(40), dp(40), dp(40), dp(40))
         }
-        overlay.addView(TextView(this).apply { text = "✓"; setTextColor(theme.bugAccent); textSize = 40f; tag = "catchdev.reporter.success" })
+        overlay.addView(TextView(this).apply { text = "✓"; setTextColor(theme.bugAccent); textSize = 40f; tag = iconTag })
         overlay.addView(TextView(this).apply {
-            text = "Report sent"
+            text = title
             setTextColor(theme.text)
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
         })
-        overlay.addView(TextView(this).apply { text = id; setTextColor(theme.textMuted); textSize = 12f; typeface = Typeface.MONOSPACE; setPadding(0, dp(12), 0, dp(20)) })
+        overlay.addView(TextView(this).apply {
+            text = detail
+            setTextColor(theme.textMuted)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            if (monospaceDetail) typeface = Typeface.MONOSPACE
+            setPadding(0, dp(12), 0, dp(20))
+        })
         overlay.addView(Button(this).apply {
             text = "Done"
             isAllCaps = false
             setTextColor(theme.actionFg)
             background = rounded(theme.actionBg, 12f)
-            tag = "catchdev.reporter.success.done"
+            tag = doneTag
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(200), dp(46)))
         rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -693,13 +759,5 @@ class ReporterActivity : Activity() {
         const val REQ_FILE = 7002
         const val MAX_FILE_BYTES = 25 * 1024 * 1024
 
-        fun deriveTitle(text: String): String? {
-            val trimmed = text.trim().replace(Regex("\\s+"), " ")
-            if (trimmed.length < 6) return null
-            val words = trimmed.split(" ")
-            val head = words.take(7).joinToString(" ")
-            val capitalized = head.replaceFirstChar { it.uppercase() }
-            return capitalized + if (words.size > 7) "…" else ""
-        }
     }
 }

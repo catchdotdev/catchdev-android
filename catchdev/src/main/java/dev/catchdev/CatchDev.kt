@@ -7,11 +7,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
 
 /**
  * Entry point for the catch.dev user-feedback SDK.
@@ -40,6 +43,12 @@ object CatchDev {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
     private val uploader = AttachmentUploader()
+
+    /** One worker for all outbox work, so a submit and a reconnect-flush can't race an entry. */
+    private val outboxExecutor = Executors.newSingleThreadExecutor()
+    private var outbox: FeedbackOutbox? = null
+    private var delivery: OutboxDelivery? = null
+    private var connectivityWatched = false
 
     private var appContext: Context? = null
     private var configuration: Configuration? = null
@@ -77,15 +86,24 @@ object CatchDev {
     @JvmOverloads
     fun start(context: Context, apiKey: String, endpoint: String? = null) {
         val application = context.applicationContext as? Application
+        val appCtx = context.applicationContext
         synchronized(lock) {
-            appContext = context.applicationContext
+            appContext = appCtx
             configuration = Configuration(apiKey, endpoint ?: Configuration.DEFAULT_ENDPOINT)
+            if (outbox == null) {
+                val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx.filesDir))
+                outbox = box
+                delivery = OutboxDelivery(box, client, uploader)
+            }
         }
         if (application != null) {
             install(application)
         } else {
             Log.w(TAG, "start(): could not obtain an Application from the context; shake-to-report and presentReporter() are disabled.")
         }
+        watchConnectivity(appCtx)
+        // Drain anything a previous run left queued (offline, or killed mid-send).
+        flushOutbox()
     }
 
     @JvmStatic
@@ -245,30 +263,28 @@ object CatchDev {
 
     internal fun isNetworkCaptureOn(): Boolean = synchronized(lock) { networkCaptureEnabled }
 
-    /** Upload one attachment to R2 via a presigned URL. Blocking — call off the main thread. */
-    internal fun uploadAttachment(
-        data: ByteArray,
-        kind: AttachmentKind,
-        contentType: String,
-        filename: String?,
-        annotated: Boolean,
-    ): Attachment {
-        val config = synchronized(lock) { configuration } ?: throw CatchDevError.NotStarted
-        return uploader.upload(data, kind, contentType, filename, annotated, config)
-    }
-
+    /**
+     * Persist a report + its not-yet-uploaded attachment bytes to the durable outbox, then
+     * deliver: upload each blob, POST the report, delete the entry on the backend's ack.
+     *
+     * PERSIST FIRST — the disk write happens before any network call, so an offline send is
+     * *queued*, never lost, and the reporter can honestly report success. [callback] receives
+     * [OutboxDelivery.Outcome.Queued] in that case (NOT an error); the host's
+     * [OnFeedbackSentListener] fires only on actual delivery (or permanent rejection).
+     *
+     * Blocking on the calling thread until the entry is on disk — call off the main thread.
+     */
     internal fun submit(
         message: String,
         type: ReportType = ReportType.FEEDBACK,
         severity: Severity? = null,
         area: String? = null,
         contactEmail: String? = null,
-        attachments: List<Attachment> = emptyList(),
+        attachments: List<PendingBlob> = emptyList(),
         screenName: String? = null,
         excluded: Set<DiagnosticId> = emptySet(),
         reportId: String? = null,
-        imageData: ByteArray? = null,
-        callback: FeedbackClient.Callback,
+        callback: (OutboxDelivery.Outcome) -> Unit,
     ) {
         val config: Configuration?
         val snapshotUser: FeedbackUser?
@@ -286,9 +302,9 @@ object CatchDev {
         }
         val context = appContext
         if (config == null || context == null) {
-            val failure = Result.failure<String>(CatchDevError.NotStarted)
+            val failure = OutboxDelivery.Outcome.Rejected(CatchDevError.NotStarted)
             notifyListener(failure)
-            callback.onResult(failure)
+            callback(failure)
             return
         }
         val report =
@@ -302,7 +318,8 @@ object CatchDev {
                 this.userId = snapshotUser?.id
                 this.environment = snapshotEnv
                 this.metadata = snapshotMeta
-                this.attachments = attachments
+                // Starts empty: each attachment's reference is folded in as its bytes land in R2.
+                this.attachments = emptyList()
                 this.screenName = screenName
                 this.platform = DeviceContext.PLATFORM
                 this.appVersion = DeviceContext.appVersion(context)
@@ -311,7 +328,6 @@ object CatchDev {
                 this.device = DeviceContext.device
                 this.locale = DeviceContext.locale
                 this.timezone = DeviceContext.timezone
-                this.imageData = imageData
                 // Diagnostics: session is always attached; the rest honor user exclusions.
                 this.sessionId = SessionInfo.sessionId
                 this.breadcrumbs = snapshotBreadcrumbs
@@ -329,20 +345,114 @@ object CatchDev {
                     this.osVersion = null
                 }
             }
-        client.send(report, config) { result ->
-            notifyListener(result)
-            callback.onResult(result)
+        val box = synchronized(lock) { outbox }
+        val deliverer = synchronized(lock) { delivery }
+        // PERSIST FIRST: report + every attachment's raw bytes hit the disk before we touch
+        // the network, so being offline queues the report instead of failing it.
+        //
+        // Take ownership BEFORE the entry exists on disk. `enqueue` publishes report.json on the
+        // caller's thread, while a reconnect can fire flushOutbox() at any moment; without the
+        // hold, that flush would load its own copy of this very entry and deliver it in parallel
+        // with us — POSTing the report twice, firing OnFeedbackSentListener twice, and (because
+        // each copy folds uploaded attachment refs into its OWN report) shipping one of them with
+        // an empty attachments list before deleting the entry that held the refs.
+        var persisted = false
+        if (box != null && deliverer != null) {
+            box.hold(report.reportId)
+            persisted = box.enqueue(report, attachments)
+            if (!persisted) box.release(report.reportId)
+        }
+        outboxExecutor.execute {
+            val outcome =
+                if (persisted && box != null && deliverer != null) {
+                    try {
+                        // Delivered by id: the worker re-reads the entry from disk, so it can
+                        // never act on a stale in-memory report.
+                        deliverer.deliverHeld(report.reportId, config)
+                    } finally {
+                        box.release(report.reportId)
+                    }
+                } else {
+                    // Persistence unavailable (unwritable filesDir, disk full, oversized entry):
+                    // best-effort in-memory send — nothing is durable, so a failure is an error.
+                    sendWithoutOutbox(report, attachments, config)
+                }
+            notifyListener(outcome)
+            callback(outcome)
         }
     }
 
-    /** Deliver the result to the host listener on the main thread. */
-    private fun notifyListener(result: Result<String>) {
-        val current = synchronized(lock) { listener } ?: return
-        mainHandler.post {
-            result.fold(
-                onSuccess = { current.onResult(true, it, null) },
-                onFailure = { current.onResult(false, null, it) },
+    /** Deliver every queued report. Safe to call often — it no-ops on an empty outbox. */
+    internal fun flushOutbox() {
+        val config = synchronized(lock) { configuration } ?: return
+        val deliverer = synchronized(lock) { delivery } ?: return
+        outboxExecutor.execute {
+            deliverer.flush(config) { outcome -> notifyListener(outcome) }
+        }
+    }
+
+    /** Test hook: wipe the outbox so a test launch never inherits a previous run's queue. */
+    internal fun clearOutboxForTesting() {
+        synchronized(lock) { outbox }?.clear()
+    }
+
+    /** Fallback when nothing could be persisted: upload + POST straight from memory. */
+    private fun sendWithoutOutbox(
+        report: FeedbackReport,
+        blobs: List<PendingBlob>,
+        config: Configuration,
+    ): OutboxDelivery.Outcome =
+        try {
+            report.attachments = report.attachments +
+                blobs.map { uploader.upload(it.data, it.kind, it.contentType, it.filename, it.annotated, config) }
+            OutboxDelivery.Outcome.Delivered(client.sendBlocking(report, config))
+        } catch (error: Throwable) {
+            log("send failed and the report could not be persisted: ${error.message}")
+            OutboxDelivery.Outcome.Rejected(error)
+        }
+
+    /**
+     * Flush the outbox whenever the device gets a network again. Needs `ACCESS_NETWORK_STATE`
+     * (declared in the library manifest); if a host strips it, monitoring is simply skipped and
+     * queued reports still go out on the next [start].
+     */
+    private fun watchConnectivity(context: Context) {
+        synchronized(lock) {
+            if (connectivityWatched) return
+            connectivityWatched = true
+        }
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (manager == null) {
+            synchronized(lock) { connectivityWatched = false }
+            return
+        }
+        try {
+            manager.registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        flushOutbox()
+                    }
+                },
             )
+        } catch (e: Exception) {
+            // Missing permission / too many callbacks: fall back to flushing on start() only.
+            synchronized(lock) { connectivityWatched = false }
+            Log.w(TAG, "connectivity monitoring unavailable; queued reports flush on next start(): ${e.message}")
+        }
+    }
+
+    /**
+     * Deliver the outcome to the host listener on the main thread. A durably *queued* report is
+     * NOT a delivery — the listener fires only once the backend has acked (or rejected) it.
+     */
+    private fun notifyListener(outcome: OutboxDelivery.Outcome) {
+        val current = synchronized(lock) { listener } ?: return
+        when (outcome) {
+            is OutboxDelivery.Outcome.Delivered ->
+                mainHandler.post { current.onResult(true, outcome.feedbackId, null) }
+            is OutboxDelivery.Outcome.Rejected ->
+                mainHandler.post { current.onResult(false, null, outcome.error) }
+            OutboxDelivery.Outcome.Queued -> Unit
         }
     }
 

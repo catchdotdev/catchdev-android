@@ -58,6 +58,22 @@ internal data class Attachment(
             filename?.let { put("filename", it) }
             if (annotated) put("annotated", true)
         }
+
+    companion object {
+        /** Rebuild a reference persisted in the outbox's `report.json`. */
+        fun fromJson(json: JSONObject): Attachment? {
+            val key = json.stringOrNull("key") ?: return null
+            return Attachment(
+                key = key,
+                kind = AttachmentKind.values().firstOrNull { it.wire == json.stringOrNull("kind") }
+                    ?: AttachmentKind.FILE,
+                contentType = json.stringOrNull("contentType") ?: "application/octet-stream",
+                size = json.optInt("size", 0),
+                filename = json.stringOrNull("filename"),
+                annotated = json.optBoolean("annotated", false),
+            )
+        }
+    }
 }
 
 /**
@@ -71,6 +87,14 @@ internal data class FailedRequest(val method: String, val url: String, val statu
             put("url", url)
             put("status", status)
         }
+
+    companion object {
+        fun fromJson(json: JSONObject): FailedRequest? {
+            val method = json.stringOrNull("method") ?: return null
+            val url = json.stringOrNull("url") ?: return null
+            return FailedRequest(method, url, json.optInt("status", 0))
+        }
+    }
 }
 
 /** One visited screen in the breadcrumb trail. */

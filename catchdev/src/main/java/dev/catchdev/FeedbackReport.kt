@@ -81,11 +81,123 @@ internal class FeedbackReport(val message: String) {
         return arr.toString()
     }
 
-    private companion object {
-        fun isoNow(): String {
+    /**
+     * Serialize for the outbox's `report.json`. The `attachments` array holds the references of
+     * attachments ALREADY uploaded to R2; bytes still awaiting upload live beside it as blobs
+     * (see [FeedbackOutbox]). The legacy [imageData] is deliberately not persisted.
+     */
+    fun toJson(): JSONObject {
+        val obj = JSONObject()
+        obj.put("message", message)
+        obj.put("type", type.wire)
+        obj.put("reportId", reportId)
+        obj.put("time", time)
+        obj.put("sdk", sdk)
+        obj.put("sdkVersion", sdkVersion)
+        severity?.let { obj.put("severity", it.wire) }
+        area?.let { obj.put("area", it) }
+        email?.let { obj.put("email", it) }
+        userId?.let { obj.put("userId", it) }
+        appVersion?.let { obj.put("appVersion", it) }
+        appBuild?.let { obj.put("appBuild", it) }
+        osVersion?.let { obj.put("osVersion", it) }
+        device?.let { obj.put("device", it) }
+        platform?.let { obj.put("platform", it) }
+        environment?.let { obj.put("environment", it) }
+        screenName?.let { obj.put("screenName", it) }
+        locale?.let { obj.put("locale", it) }
+        timezone?.let { obj.put("timezone", it) }
+        sessionId?.let { obj.put("sessionId", it) }
+        if (metadata.isNotEmpty()) {
+            val meta = JSONObject()
+            for ((key, value) in metadata) meta.put(key, value)
+            obj.put("metadata", meta)
+        }
+        if (breadcrumbs.isNotEmpty()) {
+            val arr = JSONArray()
+            for (crumb in breadcrumbs) arr.put(JSONObject().put("screen", crumb.screen).put("time", crumb.time))
+            obj.put("breadcrumbs", arr)
+        }
+        if (failedRequests.isNotEmpty()) {
+            val arr = JSONArray()
+            for (request in failedRequests) arr.put(request.toJson())
+            obj.put("failedRequests", arr)
+        }
+        if (attachments.isNotEmpty()) {
+            val arr = JSONArray()
+            for (attachment in attachments) arr.put(attachment.toJson())
+            obj.put("attachments", arr)
+        }
+        return obj
+    }
+
+    companion object {
+        /** Rebuild a report persisted by [toJson]; null when the payload is unusable. */
+        fun fromJson(json: JSONObject): FeedbackReport? {
+            val message = json.stringOrNull("message") ?: return null
+            val id = json.stringOrNull("reportId") ?: return null
+            return FeedbackReport(message).apply {
+                reportId = id
+                json.stringOrNull("time")?.let { time = it }
+                type = ReportType.values().firstOrNull { it.wire == json.stringOrNull("type") }
+                    ?: ReportType.FEEDBACK
+                severity = Severity.values().firstOrNull { it.wire == json.stringOrNull("severity") }
+                area = json.stringOrNull("area")
+                email = json.stringOrNull("email")
+                userId = json.stringOrNull("userId")
+                appVersion = json.stringOrNull("appVersion")
+                appBuild = json.stringOrNull("appBuild")
+                osVersion = json.stringOrNull("osVersion")
+                device = json.stringOrNull("device")
+                platform = json.stringOrNull("platform")
+                environment = json.stringOrNull("environment")
+                screenName = json.stringOrNull("screenName")
+                locale = json.stringOrNull("locale")
+                timezone = json.stringOrNull("timezone")
+                sessionId = json.stringOrNull("sessionId")
+                json.stringOrNull("sdk")?.let { sdk = it }
+                json.stringOrNull("sdkVersion")?.let { sdkVersion = it }
+                json.optJSONObject("metadata")?.let { meta ->
+                    val map = mutableMapOf<String, String>()
+                    for (key in meta.keys()) map[key] = meta.optString(key)
+                    metadata = map
+                }
+                json.optJSONArray("breadcrumbs")?.let { arr ->
+                    val list = mutableListOf<Breadcrumb>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val screen = item.stringOrNull("screen") ?: continue
+                        list += Breadcrumb(screen, item.optString("time"))
+                    }
+                    breadcrumbs = list
+                }
+                json.optJSONArray("failedRequests")?.let { arr ->
+                    val list = mutableListOf<FailedRequest>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        FailedRequest.fromJson(item)?.let { list += it }
+                    }
+                    failedRequests = list
+                }
+                json.optJSONArray("attachments")?.let { arr ->
+                    val list = mutableListOf<Attachment>()
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        Attachment.fromJson(item)?.let { list += it }
+                    }
+                    attachments = list
+                }
+            }
+        }
+
+        private fun isoNow(): String {
             val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             formatter.timeZone = TimeZone.getTimeZone("UTC")
             return formatter.format(Date())
         }
     }
 }
+
+/** `null` (not `""`) for a missing/blank key — `optString` alone can't tell them apart. */
+internal fun JSONObject.stringOrNull(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key).ifEmpty { null }
