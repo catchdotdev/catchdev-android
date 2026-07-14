@@ -489,14 +489,8 @@ class ReporterActivity : Activity() {
                 card.addView(name, FrameLayout.LayoutParams(MATCH, MATCH))
             }
         }
-        val remove = Button(this).apply {
-            text = "✕"
-            textSize = 9f
-            setTextColor(Color.WHITE)
-            background = rounded(Color.parseColor("#b3000000"), 10f)
-            tag = "catchdev.reporter.attachment.remove.$index"
-            contentDescription = "Remove attachment"
-            setOnClickListener { removeAttachment(attachment.id) }
+        val remove = cornerButton("✕", "catchdev.reporter.attachment.remove.$index", "Remove attachment") {
+            removeAttachment(attachment.id)
         }
         card.addView(remove, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
 
@@ -504,14 +498,8 @@ class ReporterActivity : Activity() {
         // nothing advertises that — mirror the remove button in the opposite corner so the action
         // is where the eye already looks.
         if (attachment.kind == AttachmentKind.SCREENSHOT) {
-            val edit = Button(this).apply {
-                text = "✎"
-                textSize = 9f
-                setTextColor(Color.WHITE)
-                background = rounded(Color.parseColor("#b3000000"), 10f)
-                tag = "catchdev.reporter.attachment.edit.$index"
-                contentDescription = "Annotate screenshot"
-                setOnClickListener { annotateAttachment(attachment.id) }
+            val edit = cornerButton("✎", "catchdev.reporter.attachment.edit.$index", "Annotate screenshot") {
+                annotateAttachment(attachment.id)
             }
             card.addView(
                 edit,
@@ -521,6 +509,28 @@ class ReporterActivity : Activity() {
         }
         return card
     }
+
+    /**
+     * A small circular action pinned to a thumbnail's corner (annotate, remove).
+     *
+     * Built on [TextView], not [Button]: a Button carries default padding plus a 64x48dp
+     * minWidth/minHeight, which inside a 22dp box squeezes the glyph out entirely and leaves an
+     * empty dark circle. (That is exactly what the remove "✕" looked like on device.)
+     */
+    private fun cornerButton(glyph: String, id: String, description: String, onClick: () -> Unit) =
+        TextView(this).apply {
+            text = glyph
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(0, 0, 0, 0)
+            background = rounded(Color.parseColor("#b3000000"), 11f)
+            tag = id
+            contentDescription = description
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
 
     private fun annotatePrimaryScreenshot() {
         val shot = attachments.firstOrNull { it.kind == AttachmentKind.SCREENSHOT }?.thumbnail ?: originalScreenshot ?: return
