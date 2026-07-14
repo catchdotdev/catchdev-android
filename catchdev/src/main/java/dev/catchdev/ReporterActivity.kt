@@ -6,6 +6,7 @@ import android.app.Dialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -13,9 +14,11 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -40,7 +43,17 @@ import java.util.concurrent.Executors
  */
 class ReporterActivity : Activity() {
     private val theme by lazy { ReporterColors.of(this) }
-    private val uploadExecutor = Executors.newSingleThreadExecutor()
+
+    /**
+     * Reading an attached file and sending the report get **separate** threads.
+     *
+     * A cloud DocumentsProvider (Drive, OneDrive) streams its bytes on demand, so
+     * `openInputStream(uri).readBytes()` can block for a minute on a 20 MB video. On one shared
+     * single-thread executor that read sat in front of the user's Send — a modal, un-dismissable
+     * "Sending report…" overlay for the whole of it.
+     */
+    private val fileExecutor = Executors.newSingleThreadExecutor()
+    private val sendExecutor = Executors.newSingleThreadExecutor()
 
     // State
     private var reportType = ReportType.FEEDBACK
@@ -48,6 +61,17 @@ class ReporterActivity : Activity() {
     private var severity: Severity? = null
     private var area: String? = null
     private val attachments = mutableListOf<PendingAttachment>()
+
+    /**
+     * Attachments whose bytes are still being read off a content provider. Main-thread only.
+     *
+     * [send] snapshots `attachments` on the main thread, so a file still in flight is simply not
+     * in the snapshot — the report would ship WITHOUT the evidence the user just attached, while
+     * the strip (under the overlay) happily showed it as attached. So a Send is refused, visibly,
+     * until every read has landed, and the strip carries a placeholder card meanwhile.
+     */
+    private var pendingFileReads = 0
+
     private val excluded = mutableSetOf<DiagnosticId>()
     private var screenName: String? = null
     private val reportId = java.util.UUID.randomUUID().toString()
@@ -99,7 +123,8 @@ class ReporterActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        uploadExecutor.shutdown()
+        fileExecutor.shutdown()
+        sendExecutor.shutdown()
     }
 
     private fun queryFileMeta(uri: Uri): Pair<String, Long?> {
@@ -374,7 +399,18 @@ class ReporterActivity : Activity() {
             background = rounded(theme.bg, 20f)
         }
 
-        val wheel = NumberPicker(this).apply {
+        // NumberPicker paints its rows from the colours of the theme of the Context it is
+        // constructed with — the reporter Activity's, which is always Theme.Material.LIGHT — and
+        // NOT from [ReporterColors]. There is no public text-colour setter before API 29 either
+        // (`android:textColor` landed in Q), so on a dark sheet the wheel came out near-black on
+        // near-black: unreadable. Hand it a Context carrying the matching PLATFORM theme and it
+        // inherits the right row/divider colours on every API level — no hidden-API reflection
+        // into `mSelectorWheelPaint`, no new dependency.
+        val wheelContext = ContextThemeWrapper(
+            this,
+            if (theme.dark) android.R.style.Theme_Material else android.R.style.Theme_Material_Light,
+        )
+        val wheel = NumberPicker(wheelContext).apply {
             minValue = 0
             maxValue = rows.size - 1
             displayedValues = rows.toTypedArray()
@@ -447,8 +483,31 @@ class ReporterActivity : Activity() {
 
     private fun refreshAttachments() {
         attachmentsRow.removeAllViews()
-        attachmentsScroll.visibility = if (attachments.isEmpty()) View.GONE else View.VISIBLE
+        val empty = attachments.isEmpty() && pendingFileReads == 0
+        attachmentsScroll.visibility = if (empty) View.GONE else View.VISIBLE
         attachments.forEachIndexed { index, attachment -> attachmentsRow.addView(thumbnail(attachment, index)) }
+        // A file being streamed off a cloud provider can take a minute. Say so, rather than
+        // leaving the strip looking as if the tap did nothing.
+        repeat(pendingFileReads) { index -> attachmentsRow.addView(loadingCard(index)) }
+    }
+
+    /** Placeholder for an attachment whose bytes are still being read (see [pendingFileReads]). */
+    private fun loadingCard(index: Int): View {
+        val card = FrameLayout(this).apply {
+            background = bordered(theme.mutedBg, theme.border, 12f)
+            tag = "catchdev.reporter.attachment.loading.$index"
+            layoutParams = LinearLayout.LayoutParams(dp(74), dp(98)).apply { setMargins(0, 0, dp(10), 0) }
+        }
+        card.addView(
+            TextView(this).apply {
+                text = "Loading…"
+                setTextColor(theme.textMuted)
+                textSize = 11f
+                gravity = Gravity.CENTER
+            },
+            FrameLayout.LayoutParams(MATCH, MATCH),
+        )
+        return card
     }
 
     private fun thumbnail(attachment: PendingAttachment, index: Int): View {
@@ -460,6 +519,16 @@ class ReporterActivity : Activity() {
             // the background would be painted over by the screenshot ImageView. (iOS gets this
             // for free — CALayer renders its border above its sublayers.)
             foreground = bordered(Color.TRANSPARENT, theme.border, 12f)
+            // ...and a drawable's rounded corners do NOT clip the View's children: the screenshot
+            // ImageView kept its square corners and poked out past the rounded border at each
+            // corner. A ViewOutlineProvider + clipToOutline is what actually clips a child (the
+            // equivalent of iOS's `layer.masksToBounds`), and it must match the border's radius.
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(12).toFloat())
+                }
+            }
+            clipToOutline = true
             tag = "catchdev.reporter.attachment.$index"
             layoutParams = LinearLayout.LayoutParams(dp(74), dp(98)).apply { setMargins(0, 0, dp(10), 0) }
         }
@@ -532,9 +601,17 @@ class ReporterActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
+    /**
+     * The Screenshot tool. Marks up the attached screenshot — or, when the user has REMOVED it,
+     * the screen we captured on open, in which case Done re-adds it as a fresh attachment (see
+     * [onActivityResult]). Doing nothing with the result would silently throw away the markup the
+     * user just drew, which is what it used to do.
+     */
     private fun annotatePrimaryScreenshot() {
-        val shot = attachments.firstOrNull { it.kind == AttachmentKind.SCREENSHOT }?.thumbnail ?: originalScreenshot ?: return
+        val attached = attachments.firstOrNull { it.kind == AttachmentKind.SCREENSHOT }
+        val shot = attached?.thumbnail ?: originalScreenshot ?: return
         AnnotateBridge.input = shot
+        annotatingId = attached?.id // null ⇒ nothing to mutate; the result is re-added instead
         startActivityForResult(Intent(this, AnnotateActivity::class.java), REQ_ANNOTATE)
     }
 
@@ -577,43 +654,69 @@ class ReporterActivity : Activity() {
             REQ_ANNOTATE -> if (resultCode == RESULT_OK) {
                 val flattened = AnnotateBridge.output
                 AnnotateBridge.output = null
+                val annotated = annotatingId
+                annotatingId = null
                 if (flattened != null) {
-                    val target = attachments.firstOrNull { it.id == annotatingId } ?: attachments.firstOrNull { it.kind == AttachmentKind.SCREENSHOT }
-                    target?.let {
-                        encodeJpeg(flattened)?.let { bytes -> it.data = bytes }
-                        it.thumbnail = flattened
-                        it.annotated = true
+                    val target = attachments.firstOrNull { it.id == annotated }
+                        ?: attachments.firstOrNull { it.kind == AttachmentKind.SCREENSHOT }
+                    val bytes = encodeJpeg(flattened)
+                    when {
+                        target != null -> {
+                            bytes?.let { target.data = it }
+                            target.thumbnail = flattened
+                            target.annotated = true
+                        }
+                        // The screenshot had been REMOVED before the Screenshot tool was tapped, so
+                        // there is nothing to mutate. Re-add it (the iOS twin re-seeds the same
+                        // way): Done must never discard the markup the user just drew.
+                        bytes != null ->
+                            attachments.add(
+                                PendingAttachment(
+                                    kind = AttachmentKind.SCREENSHOT,
+                                    data = bytes,
+                                    contentType = "image/jpeg",
+                                    filename = "screenshot.jpg",
+                                    annotated = true,
+                                    thumbnail = flattened,
+                                ),
+                            )
                     }
                     refreshAttachments()
                 }
-                annotatingId = null
             }
             REQ_FILE -> if (resultCode == RESULT_OK) {
                 val uri = data?.data ?: return
                 val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                // Read off the main thread (avoids an ANR), size-cap BEFORE reading into
-                // memory (avoids OOM), and guard against unreadable/removed files.
-                uploadExecutor.execute {
+                // The read is in flight from here until the completion below runs — Send is
+                // refused for that whole window, so the file can never be left out of the report.
+                pendingFileReads += 1
+                refreshAttachments() // show a placeholder card straight away
+                // Read on the file thread (never the main thread: an ANR; never the send thread:
+                // it would block the user's Send), size-cap BEFORE reading into memory (OOM), and
+                // guard against unreadable/removed files.
+                fileExecutor.execute {
                     val (name, size) = queryFileMeta(uri)
-                    if (size != null && size > MAX_FILE_BYTES) {
-                        runOnUiThread { if (!isFinishing) toast("That file is too large (max 25 MB).") }
-                        return@execute
-                    }
-                    val bytes = try {
-                        contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    } catch (e: Exception) {
-                        null
+                    val bytes = if (size != null && size > MAX_FILE_BYTES) {
+                        null // too large: don't pull it into memory at all
+                    } else {
+                        try {
+                            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        } catch (e: Throwable) {
+                            null // unreadable, removed, or out of memory
+                        }
                     }
                     runOnUiThread {
+                        // Decrement FIRST and unconditionally: a read that failed must still
+                        // release the Send gate, or the reporter is stuck refusing to send.
+                        pendingFileReads = (pendingFileReads - 1).coerceAtLeast(0)
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         when {
+                            size != null && size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
                             bytes == null -> toast("Couldn’t read that file.")
                             bytes.size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
-                            else -> {
-                                attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
-                                refreshAttachments()
-                            }
+                            else -> attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
                         }
+                        refreshAttachments()
                     }
                 }
             }
@@ -623,10 +726,18 @@ class ReporterActivity : Activity() {
     // MARK: - Send
 
     private fun send() {
+        if (loading) return // already sending — the overlay is up
         val message = description.text.toString().trim()
         if (message.isEmpty()) {
             description.error = "Add a description"
             description.requestFocus()
+            return
+        }
+        // A file still streaming off its provider is not in `attachments` yet, so sending now
+        // would ship the report without the evidence the user just attached — silently, since the
+        // overlay hides the strip. Refuse, visibly, and let them tap Send again in a moment.
+        if (pendingFileReads > 0) {
+            toast("Still adding your file — one moment.")
             return
         }
         setLoading(true)
@@ -641,7 +752,7 @@ class ReporterActivity : Activity() {
         val excludedSnapshot = excluded.toSet()
         val name = screenName
 
-        uploadExecutor.execute {
+        sendExecutor.execute {
             CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
                 contactEmail = contact, attachments = blobs, screenName = name,

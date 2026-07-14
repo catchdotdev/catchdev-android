@@ -115,9 +115,12 @@ Fields: message, screenshot (file), email?, userId?, appVersion, appBuild, osVer
 CatchDev collects the feedback text, a screenshot of the current screen, and basic device
 info (model, OS version, SDK version, locale) **only when the user initiates a report**
 (shake or `presentReporter()`). It is sent over HTTPS to your catch.dev endpoint. A report is
-held in the app's **private internal storage** (`filesDir/catchdev/outbox`) from the moment the
-user taps Send until the backend acknowledges it — that's what makes an offline report
-survive — and is deleted immediately on delivery. In **Play Console → Data safety**, declare
+held in the app's **private internal storage** (`noBackupFilesDir/catchdev/outbox`) from the
+moment the user taps Send until the backend acknowledges it — that's what makes an offline
+report survive — and is deleted immediately on delivery. It is deliberately rooted in
+`noBackupFilesDir`, so an undelivered report is **never** copied off the device by Android Auto
+Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
+`dataExtractionRules` exclusion of your own. In **Play Console → Data safety**, declare
 *User-generated content* (and *Device or other IDs* if you set a user id). Secure
 (`FLAG_SECURE`) screens are skipped.
 
@@ -125,10 +128,16 @@ survive — and is deleted immediately on delivery. In **Play Console → Data s
 
 Send never fails because the device is offline. The report and its attachments are written to
 disk **before** any network call, so tapping Send while offline shows "Saved — we'll send it
-when you're back online" and the SDK delivers it when connectivity returns (or on the next
-`CatchDev.start()`). Reports carry a client-generated idempotency key, so a retry can't create
-a duplicate. The queue is capped at 50 reports / 50 MB, evicting the oldest first.
-`OnFeedbackSentListener` fires only on **actual delivery**, not when a report is queued.
+when you're back online". The SDK then delivers it when connectivity returns, when your app
+next comes to the foreground, or on the next `CatchDev.start()`. Reports carry a
+client-generated idempotency key, so a retry can't create a duplicate.
+
+The queue is capped at 50 reports / 50 MB, evicting the oldest first — except that a lone
+report is never evicted for being over the byte budget (one big recording is kept, not lost).
+A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped; an
+individual *attachment* the backend refuses is dropped on its own, and the report is still
+delivered without it. `OnFeedbackSentListener` fires only on **actual delivery**, not when a
+report is queued.
 
 ## Permissions
 

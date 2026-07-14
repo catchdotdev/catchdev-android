@@ -217,6 +217,30 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * The Screenshot tool after the user REMOVED the screenshot. It opens the annotator on the
+     * screen we captured, so Done has to RE-ADD it as an attachment — `onActivityResult` used to
+     * be able to mutate an existing attachment only, so the markup the user had just drawn was
+     * silently thrown away. (The iOS twin re-seeds the same way.)
+     */
+    @Test
+    fun screenshotToolReAddsTheScreenshotAfterItWasRemoved() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.attachment.remove.0").perform(scrollTo(), click())
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+
+            tag("catchdev.reporter.tool.screenshot").perform(scrollTo(), click())
+            waitForTag("catchdev.annotate.done")
+            tag("catchdev.annotate.done").perform(click())
+
+            // Done re-attaches it instead of discarding the annotated image.
+            waitForTag("catchdev.reporter.attachment.0")
+        }
+    }
+
     @Test
     fun recordShowsComingSoonDialogAndKeepsReporterOpen() {
         ActivityScenario.launch(ReporterActivity::class.java).use {

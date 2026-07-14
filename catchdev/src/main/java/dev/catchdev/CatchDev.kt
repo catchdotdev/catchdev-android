@@ -44,8 +44,26 @@ object CatchDev {
     private val client = FeedbackClient()
     private val uploader = AttachmentUploader()
 
-    /** One worker for all outbox work, so a submit and a reconnect-flush can't race an entry. */
+    /**
+     * Background drains (start, reconnect, foreground) and the legacy-directory migration. Single
+     * threaded, so the migration always completes before the flush that follows it.
+     */
     private val outboxExecutor = Executors.newSingleThreadExecutor()
+
+    /**
+     * The user's interactive Send, on its own thread — **never** behind [outboxExecutor].
+     *
+     * A drain of a full outbox is minutes of work on a weak link (each entry: a mint POST, a
+     * 25 MB R2 PUT, a report POST), and the reporter is modal and un-dismissable while its send
+     * is in flight. Sharing one executor meant a Send that had already landed on disk in
+     * milliseconds sat behind that drain, and the "Sending report…" overlay — the only thing the
+     * submit callback clears — stayed up for the whole of it.
+     *
+     * Two executors cannot double-deliver a report: exclusivity is enforced by the outbox itself
+     * ([FeedbackOutbox.hold], which a submit takes before the entry is even visible), not by
+     * their being the same thread.
+     */
+    private val submitExecutor = Executors.newSingleThreadExecutor()
     private var outbox: FeedbackOutbox? = null
     private var delivery: OutboxDelivery? = null
     private var connectivityWatched = false
@@ -77,6 +95,9 @@ object CatchDev {
     private var presenting = false
     private var reporterAlive = false
 
+    /** Started (visible) Activities. 0 → 1 is "the app entered the foreground" — see [install]. */
+    private var startedActivities = 0
+
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
     private var currentActivity: WeakReference<Activity>? = null
@@ -99,7 +120,7 @@ object CatchDev {
             appContext = appCtx
             configuration = Configuration(apiKey, endpoint ?: Configuration.DEFAULT_ENDPOINT)
             if (outbox == null) {
-                val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx.filesDir))
+                val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx))
                 outbox = box
                 delivery = OutboxDelivery(box, client, uploader)
             }
@@ -110,6 +131,10 @@ object CatchDev {
             Log.w(TAG, "start(): could not obtain an Application from the context; shake-to-report and presentReporter() are disabled.")
         }
         watchConnectivity(appCtx)
+        // Adopt an outbox an older SDK left in filesDir (which Auto Backup copies off-device)
+        // before draining. On the outbox executor: it is disk IO, and being single-threaded it
+        // also guarantees the move completes before the flush that follows reads the directory.
+        outboxExecutor.execute { runCatching { FeedbackOutbox.migrateLegacyDirectory(appCtx) } }
         // Drain anything a previous run left queued (offline, or killed mid-send).
         flushOutbox()
     }
@@ -385,38 +410,71 @@ object CatchDev {
             persisted = box.enqueue(report, attachments)
             if (!persisted) box.release(report.reportId)
         }
-        outboxExecutor.execute {
+        // The user's Send runs on its own executor, so it can never queue behind a background
+        // drain of the outbox — the reporter is modal until this callback fires.
+        submitExecutor.execute {
             val outcome =
-                if (persisted && box != null && deliverer != null) {
-                    try {
-                        // Delivered by id: the worker re-reads the entry from disk, so it can
-                        // never act on a stale in-memory report.
-                        deliverer.deliverHeld(report.reportId, config)
-                    } finally {
-                        box.release(report.reportId)
+                try {
+                    if (persisted && box != null && deliverer != null) {
+                        try {
+                            // Delivered by id: the worker re-reads the entry from disk, so it can
+                            // never act on a stale in-memory report.
+                            deliverer.deliverHeld(report.reportId, config)
+                        } finally {
+                            box.release(report.reportId)
+                        }
+                    } else {
+                        // Persistence unavailable (unwritable filesDir, disk full): best-effort
+                        // in-memory send — nothing is durable, so a failure is an error.
+                        sendWithoutOutbox(report, attachments, config)
                     }
-                } else {
-                    // Persistence unavailable (unwritable filesDir, disk full, oversized entry):
-                    // best-effort in-memory send — nothing is durable, so a failure is an error.
-                    sendWithoutOutbox(report, attachments, config)
+                } catch (error: Throwable) {
+                    // NOTHING may escape this Runnable. An uncaught throwable on an executor
+                    // thread reaches the default UncaughtExceptionHandler and kills the HOST app —
+                    // and the two lines below would never run, so the reporter would sit on its
+                    // un-dismissable "Sending report…" overlay forever and the host's listener
+                    // would never hear about this report at all. A durably persisted entry is
+                    // still on disk, so "queued" is the honest outcome; without one there is
+                    // nothing to retry and the honest outcome is the error.
+                    log("delivery failed unexpectedly: ${error.message}")
+                    if (persisted) OutboxDelivery.Outcome.Queued else OutboxDelivery.Outcome.Rejected(error)
                 }
             notifyListener(outcome)
             callback(outcome)
         }
     }
 
-    /** Deliver every queued report. Safe to call often — it no-ops on an empty outbox. */
+    /**
+     * Deliver every queued report. Safe to call often — it no-ops on an empty outbox, and
+     * overlapping flushes coalesce ([OutboxDelivery.flush]).
+     */
     internal fun flushOutbox() {
         val config = synchronized(lock) { configuration } ?: return
         val deliverer = synchronized(lock) { delivery } ?: return
         outboxExecutor.execute {
-            deliverer.flush(config) { outcome -> notifyListener(outcome) }
+            // Same reason as the submit path: an uncaught throwable here would kill the host
+            // process. The entries stay on disk and the next flush retries them.
+            try {
+                deliverer.flush(config) { outcome -> notifyListener(outcome) }
+            } catch (error: Throwable) {
+                log("outbox flush failed: ${error.message}")
+            }
         }
     }
 
-    /** Test hook: wipe the outbox so a test launch never inherits a previous run's queue. */
+    /**
+     * Test hook: wipe the outbox so a test launch never inherits a previous run's queue, and
+     * re-root it at the CURRENT context's directory — a JVM-level test harness hands the SDK a
+     * fresh app context (and a fresh temp `noBackupFilesDir`) per test, while this `object`'s
+     * state survives, so the outbox would otherwise still point at the previous test's directory.
+     */
     internal fun clearOutboxForTesting() {
-        synchronized(lock) { outbox }?.clear()
+        val context = synchronized(lock) { outbox?.clear(); appContext } ?: return
+        synchronized(lock) {
+            val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(context))
+            outbox = box
+            delivery = OutboxDelivery(box, client, uploader)
+        }
     }
 
     /** Fallback when nothing could be persisted: upload + POST straight from memory. */
@@ -428,7 +486,9 @@ object CatchDev {
         try {
             report.attachments = report.attachments +
                 blobs.map { uploader.upload(it.data, it.kind, it.contentType, it.filename, it.annotated, config) }
-            OutboxDelivery.Outcome.Delivered(client.sendBlocking(report, config))
+            // Same normalization as the outbox path: never hand the host an empty feedback id.
+            val id = client.sendBlocking(report, config)
+            OutboxDelivery.Outcome.Delivered(id.ifEmpty { report.reportId })
         } catch (error: Throwable) {
             log("send failed and the report could not be persisted: ${error.message}")
             OutboxDelivery.Outcome.Rejected(error)
@@ -522,8 +582,26 @@ object CatchDev {
                     }
                 }
 
-                override fun onActivityStarted(activity: Activity) {}
-                override fun onActivityStopped(activity: Activity) {}
+                /**
+                 * The app came back to the foreground (first Activity started, i.e. the count
+                 * went 0 → 1). Flush: a report queued by a 5xx or a 429 while the device stays
+                 * on the same network would otherwise never be retried for the life of the
+                 * process — `onAvailable` only fires when connectivity *changes*, and `start()`
+                 * runs once. The iOS twin flushes on `didBecomeActive` for the same reason.
+                 *
+                 * A config-change recreation also dips the count to 0 and flushes once more;
+                 * that is a no-op on an empty outbox and cannot double-send (the entry's hold
+                 * serializes deliveries), so it isn't worth special-casing.
+                 */
+                override fun onActivityStarted(activity: Activity) {
+                    val enteredForeground = synchronized(lock) { startedActivities++ == 0 }
+                    if (enteredForeground) flushOutbox()
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    synchronized(lock) { if (startedActivities > 0) startedActivities-- }
+                }
+
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
             },
         )
