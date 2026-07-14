@@ -186,6 +186,23 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * The pencil on the thumbnail marks up a screenshot that is ALREADY attached. Tapping the
+     * image works too, but nothing advertises that, so the button is the discoverable path.
+     */
+    @Test
+    fun editButtonOnThumbnailOpensAnnotate() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.attachment.edit.0").perform(scrollTo(), click())
+            waitForTag("catchdev.annotate.done")
+            tag("catchdev.annotate.done").perform(click())
+            waitForTag("catchdev.reporter.message")
+        }
+    }
+
     @Test
     fun screenshotIsAttachedAndAnnotateRoundTrips() {
         CatchDev.setPendingScreenshotForTesting(

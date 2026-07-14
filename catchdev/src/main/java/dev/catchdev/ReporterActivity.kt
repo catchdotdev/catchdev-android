@@ -495,9 +495,30 @@ class ReporterActivity : Activity() {
             setTextColor(Color.WHITE)
             background = rounded(Color.parseColor("#b3000000"), 10f)
             tag = "catchdev.reporter.attachment.remove.$index"
+            contentDescription = "Remove attachment"
             setOnClickListener { removeAttachment(attachment.id) }
         }
         card.addView(remove, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(4), dp(4), 0) })
+
+        // Mark up a screenshot that is already attached. Tapping the image itself also works, but
+        // nothing advertises that — mirror the remove button in the opposite corner so the action
+        // is where the eye already looks.
+        if (attachment.kind == AttachmentKind.SCREENSHOT) {
+            val edit = Button(this).apply {
+                text = "✎"
+                textSize = 9f
+                setTextColor(Color.WHITE)
+                background = rounded(Color.parseColor("#b3000000"), 10f)
+                tag = "catchdev.reporter.attachment.edit.$index"
+                contentDescription = "Annotate screenshot"
+                setOnClickListener { annotateAttachment(attachment.id) }
+            }
+            card.addView(
+                edit,
+                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.START)
+                    .apply { setMargins(dp(4), dp(4), 0, 0) },
+            )
+        }
         return card
     }
 
