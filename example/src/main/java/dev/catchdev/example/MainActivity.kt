@@ -36,5 +36,19 @@ class MainActivity : Activity() {
             },
         )
         setContentView(layout)
+
+        // Open the reporter straight away, for iterating on the modal itself without re-tapping
+        // the button on every run. Set it in the Android Studio run configuration's
+        // "Launch Flags" field:  --ez openReporter true
+        // (or from a shell: adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_REPORTER, false) == true) {
+            // Post it: presentReporter screenshots the current window, which has nothing in it
+            // until this Activity has actually laid out and drawn.
+            layout.post { CatchDev.presentReporter() }
+        }
+    }
+
+    private companion object {
+        const val EXTRA_OPEN_REPORTER = "openReporter"
     }
 }

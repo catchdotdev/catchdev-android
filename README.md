@@ -157,6 +157,24 @@ The library manifest declares two permissions, both merged into your app automat
 
 See `example/` for a runnable sample app. CI runs the unit + instrumented tests on every push.
 
+### Running the example app
+
+Open this directory (the Gradle root) in Android Studio and run the auto-generated **example**
+configuration, then tap *Send feedback manually*. Or from a shell:
+
+```bash
+./gradlew :example:installDebug
+adb shell am start -n dev.catchdev.example/.MainActivity
+```
+
+To land **straight in the reporter** — handy when iterating on the modal itself — pass
+`--ez openReporter true`. In Android Studio put it in the run configuration's *Launch Flags*
+field (Run → Edit Configurations → example → Launch Flags):
+
+```bash
+adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
