@@ -168,6 +168,12 @@ class ReporterActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
+    private fun hideKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.hideSoftInputFromWindow(rootFrame.windowToken, 0)
+        description.clearFocus()
+    }
+
     // MARK: - Build UI
 
     private fun buildContent(): View {
@@ -794,6 +800,9 @@ class ReporterActivity : Activity() {
             return
         }
         setLoading(true)
+        // Drop the keyboard so it doesn't sit over the sending/outcome overlay (the EditText keeps
+        // focus otherwise, and the IME stays up behind the full-cover overlay).
+        hideKeyboard()
         // Snapshot the attachment bytes on the main thread (annotation mutates them there), then
         // hand them to submit(), which persists report + bytes to the outbox BEFORE any network
         // call. Offline is therefore a durable "queued", not a failure.
@@ -856,9 +865,14 @@ class ReporterActivity : Activity() {
     private fun showSuccess(id: String) =
         showOutcome(
             title = "Report sent",
-            detail = id,
-            monospaceDetail = true,
-            iconTag = "catchdev.reporter.success",
+            subtitle = if (reportType == ReportType.BUG) {
+                "Thanks — the team can see exactly what happened."
+            } else {
+                "Thanks for helping make this better."
+            },
+            idText = id,
+            queued = false,
+            tag = "catchdev.reporter.success",
             doneTag = "catchdev.reporter.success.done",
         )
 
@@ -869,18 +883,25 @@ class ReporterActivity : Activity() {
      */
     private fun showQueued() =
         showOutcome(
-            title = "Saved",
-            detail = "We’ll send it when you’re back online.",
-            monospaceDetail = false,
-            iconTag = "catchdev.reporter.queued",
+            title = "Saved for later",
+            subtitle = "You’re offline — we’ll send it when you’re back online.",
+            idText = reportId,
+            queued = true,
+            tag = "catchdev.reporter.queued",
             doneTag = "catchdev.reporter.queued.done",
         )
 
+    /**
+     * Success/queued overlay, laid out to match the iOS `SuccessOverlayView`: a circular
+     * accent-tinted icon badge (check when sent, history-clock when queued offline), a semibold
+     * title, a muted centred subtitle, the report id in a monospace pill, and a Done button.
+     */
     private fun showOutcome(
         title: String,
-        detail: String,
-        monospaceDetail: Boolean,
-        iconTag: String,
+        subtitle: String,
+        idText: String,
+        queued: Boolean,
+        tag: String,
         doneTag: String,
     ) {
         removeOverlay()
@@ -890,31 +911,66 @@ class ReporterActivity : Activity() {
             gravity = Gravity.CENTER
             setBackgroundColor(theme.bg)
             isClickable = true
-            tag = OVERLAY_TAG
+            this.tag = OVERLAY_TAG
             setPadding(dp(40), dp(40), dp(40), dp(40))
         }
-        overlay.addView(TextView(this).apply { text = "✓"; setTextColor(theme.bugAccent); textSize = 40f; tag = iconTag })
+
+        // A vertical LinearLayout hands its children MATCH_PARENT width by default, so a plain
+        // TextView lands left-aligned even under gravity=CENTER. Every text row therefore gets an
+        // explicit WRAP width so the parent's centre gravity actually centres it.
+        fun centred(marginTopDp: Int) = LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(marginTopDp)
+        }
+
+        // 64dp circular badge, accent-tinted background + accent glyph (iOS's checkWrap).
+        val badge = FrameLayout(this).apply { background = rounded(theme.bugAccentBg, 999f) }
+        badge.addView(
+            ImageView(this).apply {
+                setImageDrawable(iconDrawable(if (queued) R.drawable.catchdev_ic_history else R.drawable.catchdev_ic_check))
+                imageTintList = ColorStateList.valueOf(theme.bugAccent)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                this.tag = tag // the overlay's identity marker (Espresso finds it)
+            },
+            FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER),
+        )
+        overlay.addView(badge, LinearLayout.LayoutParams(dp(64), dp(64)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+
         overlay.addView(TextView(this).apply {
             text = title
             setTextColor(theme.text)
             textSize = 18f
             typeface = fontSemibold
-        })
+            gravity = Gravity.CENTER
+        }, centred(18))
+
         overlay.addView(TextView(this).apply {
-            text = detail
+            text = subtitle
+            setTextColor(theme.textMuted)
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+        }, centred(6))
+
+        overlay.addView(TextView(this).apply {
+            text = idText
             setTextColor(theme.textMuted)
             textSize = 12f
+            typeface = Typeface.MONOSPACE
+            background = rounded(theme.mutedBg, 8f)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             gravity = Gravity.CENTER
-            if (monospaceDetail) typeface = Typeface.MONOSPACE
-            setPadding(0, dp(12), 0, dp(20))
-        })
+        }, centred(18))
+
         overlay.addView(flatButton().apply {
             text = "Done"
             setTextColor(theme.actionFg)
-            background = rounded(theme.actionBg, 12f)
-            tag = doneTag
+            textSize = 15f
+            typeface = fontSemibold
+            background = rounded(theme.actionBg, 14f)
+            this.tag = doneTag
             setOnClickListener { finish() }
-        }, LinearLayout.LayoutParams(dp(200), dp(46)))
+        }, LinearLayout.LayoutParams(dp(200), dp(46)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(26) })
+
         rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
     }
 
