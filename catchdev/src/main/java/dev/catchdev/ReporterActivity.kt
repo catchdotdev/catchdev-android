@@ -310,9 +310,17 @@ class ReporterActivity : Activity() {
         attachmentsScroll.addView(attachmentsRow)
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tools.addView(toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() })
-        tools.addView(toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() })
-        tools.addView(toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() })
+        val cards = listOf(
+            toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() },
+            toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() },
+            toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() },
+        )
+        // Equal-width cards, gap only BETWEEN them — so the row's outer edges line up with the
+        // description/area fields above (a per-card side margin insets the outer cards, and the
+        // row stops aligning with everything else in the sheet).
+        cards.forEachIndexed { i, card ->
+            tools.addView(card, LinearLayout.LayoutParams(0, dp(60), 1f).apply { if (i > 0) marginStart = dp(10) })
+        }
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(attachmentsScroll)
@@ -321,9 +329,9 @@ class ReporterActivity : Activity() {
     }
 
     private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit): View {
-        // Icon stacked above the label, centred as a group in a roomier card (dp(76)) with more
-        // breathing room around the glyph — the tight dp(62) card read as cramped next to iOS.
-        val l = labelled(iconDrawable(iconRes), 22, label, theme.textSoft, tintIcon = true, gapDp = 7, vertical = true)
+        // Icon stacked snugly above the label, centred as a group — matching iOS's short, wide
+        // tool cards. The caller sets the width/height/gap layout params (see buildAttachments).
+        val l = labelled(iconDrawable(iconRes), 20, label, theme.textSoft, tintIcon = true, gapDp = 5, vertical = true)
         l.label.textSize = 12f
         return l.view.apply {
             background = bordered(theme.elevated, theme.border, 13f)
@@ -331,7 +339,6 @@ class ReporterActivity : Activity() {
             isFocusable = true
             tag = tagId
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(76), 1f).apply { setMargins(dp(5), 0, dp(5), 0) }
         }
     }
 
