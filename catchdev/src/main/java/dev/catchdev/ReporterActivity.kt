@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -208,19 +209,22 @@ class ReporterActivity : Activity() {
             val lp = LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), 0, dp(16), dp(8)) }
             layoutParams = lp
         }
-        tabFeedback = tabButton("Feedback") { switchTab(ReportType.FEEDBACK) }
-        tabBug = tabButton("Bug report") { switchTab(ReportType.BUG) }
+        tabFeedback = tabButton("Feedback", R.drawable.catchdev_ic_feedback) { switchTab(ReportType.FEEDBACK) }
+        tabBug = tabButton("Bug report", R.drawable.catchdev_ic_bug) { switchTab(ReportType.BUG) }
         tabs.addView(tabFeedback, LinearLayout.LayoutParams(0, dp(36), 1f))
         tabs.addView(tabBug, LinearLayout.LayoutParams(0, dp(36), 1f))
         return tabs
     }
 
-    private fun tabButton(label: String, onClick: () -> Unit) =
+    private fun tabButton(label: String, iconRes: Int, onClick: () -> Unit) =
         Button(this).apply {
             text = label
             isAllCaps = false
             textSize = 14f
             setBackgroundColor(Color.TRANSPARENT)
+            // Icon beside the label (as on iOS), tinted to match the text in styleTab.
+            setCompoundDrawablesRelative(icon(iconRes, 17, theme.textMuted), null, null, null)
+            compoundDrawablePadding = dp(6)
             tag = "catchdev.reporter.tab.${if (label.startsWith("Bug")) "bug" else "feedback"}"
             setOnClickListener { onClick() }
         }
@@ -256,6 +260,9 @@ class ReporterActivity : Activity() {
                 text = label
                 isAllCaps = false
                 textSize = 13f
+                // Colour dot beside the label, matching iOS's `circle.fill`.
+                setCompoundDrawablesRelative(dot(theme.severityTone(sev).first, 9), null, null, null)
+                compoundDrawablePadding = dp(7)
                 tag = "catchdev.reporter.severity.${sev.wire}"
                 setOnClickListener { selectSeverity(sev) }
             }
@@ -274,6 +281,9 @@ class ReporterActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setTextColor(theme.textFaint)
             background = bordered(theme.fieldBg, theme.border, 12f)
+            // Chevron pinned to the trailing edge (as on iOS). The label is START-gravity, so the
+            // trailing drawable sits at the far right regardless of text length.
+            setCompoundDrawablesRelative(null, null, icon(R.drawable.catchdev_ic_chevron_down, 18, theme.textMuted), null)
             tag = "catchdev.reporter.area"
             setOnClickListener { showAreaMenu() }
         }
@@ -289,9 +299,9 @@ class ReporterActivity : Activity() {
         attachmentsScroll.addView(attachmentsRow)
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tools.addView(toolButton("Screenshot", "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() })
-        tools.addView(toolButton("Record", "catchdev.reporter.tool.record") { startRecording() })
-        tools.addView(toolButton("Attach", "catchdev.reporter.tool.attach") { pickFile() })
+        tools.addView(toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() })
+        tools.addView(toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() })
+        tools.addView(toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() })
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(attachmentsScroll)
@@ -299,16 +309,19 @@ class ReporterActivity : Activity() {
         return section("Add more", col, optional = true)
     }
 
-    private fun toolButton(label: String, tagId: String, onClick: () -> Unit) =
+    private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit) =
         Button(this).apply {
             text = label
             isAllCaps = false
             textSize = 12f
             setTextColor(theme.textSoft)
+            // Icon stacked above the label (as on iOS), same tint as the text.
+            setCompoundDrawablesRelative(null, icon(iconRes, 20, theme.textSoft), null, null)
+            compoundDrawablePadding = dp(4)
             background = bordered(theme.elevated, theme.border, 13f)
             tag = tagId
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
         }
 
     private fun buildContact(): View {
@@ -337,6 +350,9 @@ class ReporterActivity : Activity() {
             textSize = 15.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(theme.actionFg)
+            // Paper-plane beside the label (iOS's `paperplane.fill`), tinted to the button's fg.
+            setCompoundDrawablesRelative(icon(R.drawable.catchdev_ic_send, 18, theme.actionFg), null, null, null)
+            compoundDrawablePadding = dp(8)
             background = rounded(theme.actionBg, 14f)
             tag = "catchdev.reporter.send"
             setOnClickListener { send() }
@@ -362,8 +378,11 @@ class ReporterActivity : Activity() {
     }
 
     private fun styleTab(button: Button, selected: Boolean) {
+        val fg = if (selected) theme.text else theme.textMuted
         button.background = if (selected) rounded(theme.bg, 8f) else null
-        button.setTextColor(if (selected) theme.text else theme.textMuted)
+        button.setTextColor(fg)
+        // Keep the leading icon's tint in step with the label.
+        button.compoundDrawablesRelative.firstOrNull()?.setTint(fg)
     }
 
     private fun selectSeverity(sev: Severity) {
@@ -894,13 +913,25 @@ class ReporterActivity : Activity() {
             setPadding(0, dp(9), 0, dp(9))
         }
         if (label.isNotEmpty()) {
-            col.addView(TextView(this).apply {
-                text = if (optional) "$label   optional" else label
+            // Label at the leading edge, "optional" at the trailing edge (as on iOS). A FrameLayout
+            // with gravity-positioned children — NOT a horizontal LinearLayout with a weighted
+            // spacer: a weighted child measured under this ScrollView's unbounded (fillViewport)
+            // height spec explodes the layout and swallows every sibling below it.
+            val header = FrameLayout(this).apply { setPadding(0, 0, 0, dp(9)) }
+            header.addView(TextView(this).apply {
+                text = label
                 setTextColor(theme.textMuted)
                 textSize = 12f
                 setTypeface(typeface, Typeface.BOLD)
-                setPadding(0, 0, 0, dp(9))
-            })
+            }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START or Gravity.CENTER_VERTICAL))
+            if (optional) {
+                header.addView(TextView(this).apply {
+                    text = "optional"
+                    setTextColor(theme.textFaint)
+                    textSize = 12f
+                }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL))
+            }
+            col.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
         }
         col.addView(content)
         return col
@@ -918,6 +949,32 @@ class ReporterActivity : Activity() {
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /**
+     * A tinted, fixed-size icon for use as a Button/TextView compound drawable — the Android
+     * equivalent of the iOS reporter's SF Symbols. Backed by native VectorDrawable resources
+     * (`res/drawable/catchdev_ic_*`, plain Material path data), so no icon library is pulled in.
+     */
+    private fun icon(resId: Int, sizeDp: Int, color: Int): Drawable {
+        val d = (getDrawable(resId) ?: GradientDrawable()).mutate()
+        d.setTint(color)
+        val s = dp(sizeDp)
+        d.setBounds(0, 0, s, s)
+        return d
+    }
+
+    /** A small filled circle — the severity chip's colour dot, matching iOS's `circle.fill`. */
+    private fun dot(color: Int, sizeDp: Int): Drawable {
+        val s = dp(sizeDp)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            // Both an intrinsic size AND explicit bounds: a GradientDrawable otherwise reports an
+            // intrinsic size of -1, which makes TextView's compound-drawable measurement misbehave.
+            setSize(s, s)
+            setBounds(0, 0, s, s)
+        }
+    }
 
     private companion object {
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
