@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
@@ -82,13 +83,13 @@ class ReporterActivity : Activity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var description: EditText
     private lateinit var severitySection: View
-    private val severityButtons = mutableMapOf<Severity, Button>()
+    private val severityButtons = mutableMapOf<Severity, Labelled>()
     private lateinit var areaButton: Button
     private lateinit var attachmentsRow: LinearLayout
     private lateinit var attachmentsScroll: HorizontalScrollView
     private lateinit var contactField: EditText
-    private lateinit var tabFeedback: Button
-    private lateinit var tabBug: Button
+    private lateinit var tabFeedback: Labelled
+    private lateinit var tabBug: Labelled
 
     private var loading = false
     // Snapshot the global toggle ONCE for this reporter instance, so `buildContent` (which
@@ -180,7 +181,10 @@ class ReporterActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(10))
+            // Less right padding than left: the close glyph is centred in a 36dp touch target, so
+            // its own inset already carries most of the trailing gap — a full 16dp here left the X
+            // floating too far from the edge, out of line with the 16dp title inset.
+            setPadding(dp(16), dp(14), dp(9), dp(10))
         }
         val title = TextView(this).apply {
             text = "Send report"
@@ -188,16 +192,22 @@ class ReporterActivity : Activity() {
             textSize = 17f
             setTypeface(typeface, Typeface.BOLD)
         }
-        val close = flatButton().apply {
-            text = "✕"
-            setTextColor(theme.textSoft)
-            setBackgroundColor(Color.TRANSPARENT)
+        // A crisp vector X (not the "✕" glyph, whose weight/size drift with the host font),
+        // centred in a 36dp square so the tap target is comfortable and the glyph lands ~16dp
+        // from the edge — mirroring the title's leading inset.
+        val close = ImageView(this).apply {
+            setImageDrawable(iconDrawable(R.drawable.catchdev_ic_close))
+            imageTintList = ColorStateList.valueOf(theme.textMuted)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(7), dp(7), dp(7), dp(7))
             tag = "catchdev.reporter.cancel"
             contentDescription = "Close"
+            isClickable = true
+            isFocusable = true
             setOnClickListener { if (!loading) finish() }
         }
         bar.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
-        bar.addView(close)
+        bar.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
         return bar
     }
 
@@ -211,22 +221,25 @@ class ReporterActivity : Activity() {
         }
         tabFeedback = tabButton("Feedback", R.drawable.catchdev_ic_feedback) { switchTab(ReportType.FEEDBACK) }
         tabBug = tabButton("Bug report", R.drawable.catchdev_ic_bug) { switchTab(ReportType.BUG) }
-        tabs.addView(tabFeedback, LinearLayout.LayoutParams(0, dp(36), 1f))
-        tabs.addView(tabBug, LinearLayout.LayoutParams(0, dp(36), 1f))
+        // dp(40), not dp(36): the shorter cell clipped the g/p descenders of "Bug report".
+        tabs.addView(tabFeedback.view, LinearLayout.LayoutParams(0, dp(40), 1f))
+        tabs.addView(tabBug.view, LinearLayout.LayoutParams(0, dp(40), 1f))
         return tabs
     }
 
-    private fun tabButton(label: String, iconRes: Int, onClick: () -> Unit) =
-        flatButton().apply {
-            text = label
-            textSize = 14f
-            setBackgroundColor(Color.TRANSPARENT)
-            // Icon beside the label (as on iOS), tinted to match the text in styleTab.
-            setCompoundDrawablesRelative(icon(iconRes, 17, theme.textMuted), null, null, null)
-            compoundDrawablePadding = dp(6)
+    private fun tabButton(label: String, iconRes: Int, onClick: () -> Unit): Labelled {
+        // The icon sits immediately left of the label as a centred group — a compound drawable
+        // would pin it to the tab's far edge and centre the text alone, stranding the glyph.
+        val l = labelled(iconDrawable(iconRes), 16, label, theme.textMuted, tintIcon = true, gapDp = 7, vertical = false)
+        l.label.textSize = 14f
+        l.view.apply {
+            isClickable = true
+            isFocusable = true
             tag = "catchdev.reporter.tab.${if (label.startsWith("Bug")) "bug" else "feedback"}"
             setOnClickListener { onClick() }
         }
+        return l
+    }
 
     private fun buildDescription(): View {
         val box = FrameLayout(this).apply { background = bordered(theme.fieldBg, theme.border, 13f) }
@@ -255,17 +268,18 @@ class ReporterActivity : Activity() {
     private fun buildSeverity(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((sev, label) in listOf(Severity.BLOCKS to "Blocks me", Severity.ANNOYING to "Annoying", Severity.MINOR to "Minor")) {
-            val b = flatButton().apply {
-                text = label
-                textSize = 13f
-                // Colour dot beside the label, matching iOS's `circle.fill`.
-                setCompoundDrawablesRelative(dot(theme.severityTone(sev).first, 9), null, null, null)
-                compoundDrawablePadding = dp(7)
+            // Colour dot immediately left of the label, matching iOS's `circle.fill` — grouped and
+            // centred, not pinned to the chip edge.
+            val l = labelled(dot(theme.severityTone(sev).first, 8), 8, label, theme.textSoft, tintIcon = false, gapDp = 7, vertical = false)
+            l.label.textSize = 13f
+            l.view.apply {
+                isClickable = true
+                isFocusable = true
                 tag = "catchdev.reporter.severity.${sev.wire}"
                 setOnClickListener { selectSeverity(sev) }
             }
-            severityButtons[sev] = b
-            row.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+            severityButtons[sev] = l
+            row.addView(l.view, LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
         }
         renderSeverity()
         return section("How bad is this?", row, optional = true)
@@ -306,19 +320,20 @@ class ReporterActivity : Activity() {
         return section("Add more", col, optional = true)
     }
 
-    private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit) =
-        flatButton().apply {
-            text = label
-            textSize = 12f
-            setTextColor(theme.textSoft)
-            // Icon stacked above the label (as on iOS), same tint as the text.
-            setCompoundDrawablesRelative(null, icon(iconRes, 20, theme.textSoft), null, null)
-            compoundDrawablePadding = dp(4)
+    private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit): View {
+        // Icon stacked above the label, centred as a group in a roomier card (dp(76)) with more
+        // breathing room around the glyph — the tight dp(62) card read as cramped next to iOS.
+        val l = labelled(iconDrawable(iconRes), 22, label, theme.textSoft, tintIcon = true, gapDp = 7, vertical = true)
+        l.label.textSize = 12f
+        return l.view.apply {
             background = bordered(theme.elevated, theme.border, 13f)
+            isClickable = true
+            isFocusable = true
             tag = tagId
             setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(62), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(76), 1f).apply { setMargins(dp(5), 0, dp(5), 0) }
         }
+    }
 
     private fun buildContact(): View {
         contactField = EditText(this).apply {
@@ -340,19 +355,18 @@ class ReporterActivity : Activity() {
             setBackgroundColor(theme.bg)
             setPadding(dp(16), dp(12), dp(16), dp(16))
         }
-        val send = flatButton().apply {
-            text = "Send report"
-            textSize = 15.5f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(theme.actionFg)
-            // Paper-plane beside the label (iOS's `paperplane.fill`), tinted to the button's fg.
-            setCompoundDrawablesRelative(icon(R.drawable.catchdev_ic_send, 18, theme.actionFg), null, null, null)
-            compoundDrawablePadding = dp(8)
+        // Paper-plane immediately left of the centred label (iOS's `paperplane.fill`) — a compound
+        // drawable would strand the glyph at the far-left edge while the text stayed centred.
+        val sendControl = labelled(iconDrawable(R.drawable.catchdev_ic_send), 17, "Send report", theme.actionFg, tintIcon = true, gapDp = 9, vertical = false)
+        sendControl.label.apply { textSize = 15.5f; setTypeface(typeface, Typeface.BOLD) }
+        sendControl.view.apply {
             background = rounded(theme.actionBg, 14f)
+            isClickable = true
+            isFocusable = true
             tag = "catchdev.reporter.send"
             setOnClickListener { send() }
         }
-        footer.addView(send, LinearLayout.LayoutParams(MATCH, dp(52)))
+        footer.addView(sendControl.view, LinearLayout.LayoutParams(MATCH, dp(52)))
         return footer
     }
 
@@ -372,12 +386,12 @@ class ReporterActivity : Activity() {
         styleTab(tabBug, reportType == ReportType.BUG)
     }
 
-    private fun styleTab(button: Button, selected: Boolean) {
+    private fun styleTab(tab: Labelled, selected: Boolean) {
         val fg = if (selected) theme.text else theme.textMuted
-        button.background = if (selected) rounded(theme.bg, 8f) else null
-        button.setTextColor(fg)
+        tab.view.background = if (selected) rounded(theme.bg, 8f) else null
+        tab.label.setTextColor(fg)
         // Keep the leading icon's tint in step with the label.
-        button.compoundDrawablesRelative.firstOrNull()?.setTint(fg)
+        tab.icon.imageTintList = ColorStateList.valueOf(fg)
     }
 
     private fun selectSeverity(sev: Severity) {
@@ -386,11 +400,11 @@ class ReporterActivity : Activity() {
     }
 
     private fun renderSeverity() {
-        for ((sev, button) in severityButtons) {
+        for ((sev, l) in severityButtons) {
             val (tone, bg) = theme.severityTone(sev)
             val on = sev == severity
-            button.background = bordered(if (on) bg else theme.elevated, if (on) tone else theme.border, 999f)
-            button.setTextColor(if (on) tone else theme.textSoft)
+            l.view.background = bordered(if (on) bg else theme.elevated, if (on) tone else theme.border, 999f)
+            l.label.setTextColor(if (on) tone else theme.textSoft)
         }
     }
 
@@ -967,6 +981,54 @@ class ReporterActivity : Activity() {
         val s = dp(sizeDp)
         d.setBounds(0, 0, s, s)
         return d
+    }
+
+    /**
+     * The raw vector drawable for an [ImageView] — sized by the view's layout params and tinted
+     * via `imageTintList`. Distinct from [icon], which fixes the drawable's bounds for use as a
+     * Button compound drawable.
+     */
+    private fun iconDrawable(resId: Int): Drawable = (getDrawable(resId) ?: GradientDrawable()).mutate()
+
+    /** A control's icon + label as a laid-out group (see [labelled]). */
+    private class Labelled(val view: LinearLayout, val icon: ImageView, val label: TextView)
+
+    /**
+     * A flat control whose icon and label sit as one centred group — the icon immediately beside
+     * the label ([vertical] = false) or stacked above it ([vertical] = true). This is the fix for
+     * Android compound drawables, which pin the icon to the view's far edge and centre the text on
+     * its own, stranding the glyph; iOS keeps the two tight together. The caller sizes/positions
+     * [Labelled.view] and, for selectable controls (tabs, severity), re-tints [icon]/[label].
+     */
+    private fun labelled(
+        iconDrawable: Drawable,
+        iconSizeDp: Int,
+        label: String,
+        textColor: Int,
+        tintIcon: Boolean,
+        gapDp: Int,
+        vertical: Boolean,
+    ): Labelled {
+        val root = LinearLayout(this).apply {
+            orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val iconView = ImageView(this).apply {
+            setImageDrawable(iconDrawable)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            if (tintIcon) imageTintList = ColorStateList.valueOf(textColor)
+        }
+        val labelView = TextView(this).apply {
+            text = label
+            setTextColor(textColor)
+            includeFontPadding = false
+        }
+        val s = dp(iconSizeDp)
+        root.addView(iconView, LinearLayout.LayoutParams(s, s).apply {
+            if (vertical) bottomMargin = dp(gapDp) else marginEnd = dp(gapDp)
+        })
+        root.addView(labelView)
+        return Labelled(root, iconView, labelView)
     }
 
     /** A small filled circle — the severity chip's colour dot, matching iOS's `circle.fill`. */
