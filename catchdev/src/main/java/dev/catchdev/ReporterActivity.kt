@@ -12,6 +12,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.Editable
@@ -45,6 +46,20 @@ import java.util.concurrent.Executors
  */
 class ReporterActivity : Activity() {
     private val theme by lazy { ReporterColors.of(this) }
+
+    // iOS renders the reporter in SF Pro at specific weights (.medium = 500, .semibold = 600).
+    // Android's system font is Roboto; match the weights. "sans-serif-medium" (Roboto Medium, 500)
+    // is available from API 21; a true 600 needs the weighted-Typeface API (API 28+), so below that
+    // we fall back to Medium — the closest named family under bold. (The font itself can't match —
+    // SF Pro is Apple's; each platform uses its own system face.)
+    private val fontMedium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val fontSemibold: Typeface by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(Typeface.DEFAULT, 600, false)
+        } else {
+            Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+    }
 
     /**
      * Reading an attached file and sending the report get **separate** threads.
@@ -190,7 +205,7 @@ class ReporterActivity : Activity() {
             text = "Send report"
             setTextColor(theme.text)
             textSize = 17f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontSemibold
         }
         // A crisp vector X (not the "✕" glyph, whose weight/size drift with the host font),
         // centred in a 36dp square so the tap target is comfortable and the glyph lands ~16dp
@@ -232,6 +247,7 @@ class ReporterActivity : Activity() {
         // would pin it to the tab's far edge and centre the text alone, stranding the glyph.
         val l = labelled(iconDrawable(iconRes), 16, label, theme.textMuted, tintIcon = true, gapDp = 7, vertical = false)
         l.label.textSize = 14f
+        l.label.typeface = fontMedium
         l.view.apply {
             isClickable = true
             isFocusable = true
@@ -272,6 +288,7 @@ class ReporterActivity : Activity() {
             // centred, not pinned to the chip edge.
             val l = labelled(dot(theme.severityTone(sev).first, 8), 8, label, theme.textSoft, tintIcon = false, gapDp = 7, vertical = false)
             l.label.textSize = 13f
+            l.label.typeface = fontMedium
             l.view.apply {
                 isClickable = true
                 isFocusable = true
@@ -330,10 +347,11 @@ class ReporterActivity : Activity() {
 
     private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit): View {
         // Icon stacked snugly above the label, centred as a group — matching iOS's short, wide
-        // tool cards. textMuted (not textSoft): iOS renders these tools in a light grey, not the
-        // near-black of the primary controls. The caller sets the layout params (see buildAttachments).
-        val l = labelled(iconDrawable(iconRes), 20, label, theme.textMuted, tintIcon = true, gapDp = 5, vertical = true)
-        l.label.textSize = 12f
+        // tool cards (textSoft tint + 11.5sp medium label, as on iOS; the lighter look there comes
+        // from the outline icon, not a lighter colour). Caller sets the layout params.
+        val l = labelled(iconDrawable(iconRes), 20, label, theme.textSoft, tintIcon = true, gapDp = 5, vertical = true)
+        l.label.textSize = 11.5f
+        l.label.typeface = fontMedium
         return l.view.apply {
             background = bordered(theme.elevated, theme.border, 13f)
             isClickable = true
@@ -366,7 +384,7 @@ class ReporterActivity : Activity() {
         // Paper-plane immediately left of the centred label (iOS's `paperplane.fill`) — a compound
         // drawable would strand the glyph at the far-left edge while the text stayed centred.
         val sendControl = labelled(iconDrawable(R.drawable.catchdev_ic_send), 17, "Send report", theme.actionFg, tintIcon = true, gapDp = 9, vertical = false)
-        sendControl.label.apply { textSize = 15.5f; setTypeface(typeface, Typeface.BOLD) }
+        sendControl.label.apply { textSize = 15.5f; typeface = fontSemibold }
         sendControl.view.apply {
             background = rounded(theme.actionBg, 14f)
             isClickable = true
@@ -465,7 +483,7 @@ class ReporterActivity : Activity() {
             text = label
             textSize = 16f
             background = null
-            if (bold) setTypeface(typeface, Typeface.BOLD)
+            if (bold) typeface = fontSemibold
             setTextColor(if (bold) theme.text else theme.textMuted)
             tag = id
             setOnClickListener { onClick() }
@@ -475,7 +493,7 @@ class ReporterActivity : Activity() {
             TextView(this).apply {
                 text = "Area"
                 textSize = 16f
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = fontSemibold
                 setTextColor(theme.text)
                 gravity = Gravity.CENTER
             },
@@ -828,7 +846,7 @@ class ReporterActivity : Activity() {
             text = "Sending report…"
             setTextColor(theme.text)
             textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontSemibold
             tag = "catchdev.reporter.sending"
             setPadding(0, dp(16), 0, 0)
         })
@@ -880,7 +898,7 @@ class ReporterActivity : Activity() {
             text = title
             setTextColor(theme.text)
             textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
+            typeface = fontSemibold
         })
         overlay.addView(TextView(this).apply {
             text = detail
@@ -937,7 +955,7 @@ class ReporterActivity : Activity() {
                 text = label
                 setTextColor(theme.textMuted)
                 textSize = 12f
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = fontSemibold
             }, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.START or Gravity.CENTER_VERTICAL))
             if (optional) {
                 header.addView(TextView(this).apply {
