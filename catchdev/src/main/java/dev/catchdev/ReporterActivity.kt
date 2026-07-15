@@ -188,7 +188,7 @@ class ReporterActivity : Activity() {
             textSize = 17f
             setTypeface(typeface, Typeface.BOLD)
         }
-        val close = Button(this).apply {
+        val close = flatButton().apply {
             text = "✕"
             setTextColor(theme.textSoft)
             setBackgroundColor(Color.TRANSPARENT)
@@ -217,9 +217,8 @@ class ReporterActivity : Activity() {
     }
 
     private fun tabButton(label: String, iconRes: Int, onClick: () -> Unit) =
-        Button(this).apply {
+        flatButton().apply {
             text = label
-            isAllCaps = false
             textSize = 14f
             setBackgroundColor(Color.TRANSPARENT)
             // Icon beside the label (as on iOS), tinted to match the text in styleTab.
@@ -256,9 +255,8 @@ class ReporterActivity : Activity() {
     private fun buildSeverity(): View {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((sev, label) in listOf(Severity.BLOCKS to "Blocks me", Severity.ANNOYING to "Annoying", Severity.MINOR to "Minor")) {
-            val b = Button(this).apply {
+            val b = flatButton().apply {
                 text = label
-                isAllCaps = false
                 textSize = 13f
                 // Colour dot beside the label, matching iOS's `circle.fill`.
                 setCompoundDrawablesRelative(dot(theme.severityTone(sev).first, 9), null, null, null)
@@ -274,9 +272,8 @@ class ReporterActivity : Activity() {
     }
 
     private fun buildArea(): View {
-        areaButton = Button(this).apply {
+        areaButton = flatButton().apply {
             text = "Choose an area"
-            isAllCaps = false
             textSize = 15f
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             setTextColor(theme.textFaint)
@@ -310,9 +307,8 @@ class ReporterActivity : Activity() {
     }
 
     private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit) =
-        Button(this).apply {
+        flatButton().apply {
             text = label
-            isAllCaps = false
             textSize = 12f
             setTextColor(theme.textSoft)
             // Icon stacked above the label (as on iOS), same tint as the text.
@@ -344,9 +340,8 @@ class ReporterActivity : Activity() {
             setBackgroundColor(theme.bg)
             setPadding(dp(16), dp(12), dp(16), dp(16))
         }
-        val send = Button(this).apply {
+        val send = flatButton().apply {
             text = "Send report"
-            isAllCaps = false
             textSize = 15.5f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(theme.actionFg)
@@ -444,9 +439,8 @@ class ReporterActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        fun barButton(label: String, id: String, bold: Boolean, onClick: () -> Unit) = Button(this).apply {
+        fun barButton(label: String, id: String, bold: Boolean, onClick: () -> Unit) = flatButton().apply {
             text = label
-            isAllCaps = false
             textSize = 16f
             background = null
             if (bold) setTypeface(typeface, Typeface.BOLD)
@@ -874,9 +868,8 @@ class ReporterActivity : Activity() {
             if (monospaceDetail) typeface = Typeface.MONOSPACE
             setPadding(0, dp(12), 0, dp(20))
         })
-        overlay.addView(Button(this).apply {
+        overlay.addView(flatButton().apply {
             text = "Done"
-            isAllCaps = false
             setTextColor(theme.actionFg)
             background = rounded(theme.actionBg, 12f)
             tag = doneTag
@@ -935,6 +928,19 @@ class ReporterActivity : Activity() {
         }
         col.addView(content)
         return col
+    }
+
+    /**
+     * A plain [Button] with the Material chrome stripped. On a platform Material theme a `Button`
+     * carries a default `stateListAnimator` that animates elevation 2dp→8dp, so even with a custom
+     * rounded background it casts a grey drop shadow — which reads as a "floating card" with
+     * mismatched, fuzzy corners. The iOS reporter's controls are flat and bordered, so we drop the
+     * elevation and the animator to match. (Also `isAllCaps = false` once, so callers needn't.)
+     */
+    private fun flatButton() = Button(this).apply {
+        stateListAnimator = null
+        elevation = 0f
+        isAllCaps = false
     }
 
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply {
