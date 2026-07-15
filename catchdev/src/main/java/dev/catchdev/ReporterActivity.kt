@@ -330,8 +330,9 @@ class ReporterActivity : Activity() {
 
     private fun toolButton(label: String, iconRes: Int, tagId: String, onClick: () -> Unit): View {
         // Icon stacked snugly above the label, centred as a group — matching iOS's short, wide
-        // tool cards. The caller sets the width/height/gap layout params (see buildAttachments).
-        val l = labelled(iconDrawable(iconRes), 20, label, theme.textSoft, tintIcon = true, gapDp = 5, vertical = true)
+        // tool cards. textMuted (not textSoft): iOS renders these tools in a light grey, not the
+        // near-black of the primary controls. The caller sets the layout params (see buildAttachments).
+        val l = labelled(iconDrawable(iconRes), 20, label, theme.textMuted, tintIcon = true, gapDp = 5, vertical = true)
         l.label.textSize = 12f
         return l.view.apply {
             background = bordered(theme.elevated, theme.border, 13f)
@@ -1029,12 +1030,16 @@ class ReporterActivity : Activity() {
             text = label
             setTextColor(textColor)
             includeFontPadding = false
+            gravity = Gravity.CENTER_HORIZONTAL
         }
         val s = dp(iconSizeDp)
         root.addView(iconView, LinearLayout.LayoutParams(s, s).apply {
             if (vertical) bottomMargin = dp(gapDp) else marginEnd = dp(gapDp)
         })
-        root.addView(labelView)
+        // Explicit WRAP width: a VERTICAL LinearLayout hands added children MATCH_PARENT width by
+        // default, so the label stretched the full card and its text rendered left-aligned while
+        // only the fixed-width icon centred. WRAP lets the parent's centre gravity centre it.
+        root.addView(labelView, LinearLayout.LayoutParams(WRAP, WRAP))
         return Labelled(root, iconView, labelView)
     }
 
