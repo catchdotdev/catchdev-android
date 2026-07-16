@@ -34,6 +34,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 /**
@@ -756,10 +757,15 @@ class ReporterActivity : Activity() {
                 fileExecutor.execute {
                     val (name, size) = queryFileMeta(uri)
                     val bytes = if (size != null && size > MAX_FILE_BYTES) {
-                        null // too large: don't pull it into memory at all
+                        null // provider already declared it too large: don't open it at all
                     } else {
                         try {
-                            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            // Read at most MAX_FILE_BYTES + 1 — NOT readBytes(). A content provider
+                            // that reports no SIZE (or lies) would otherwise let readBytes() pull an
+                            // arbitrarily large file fully into memory before the size check runs;
+                            // the streaming cloud provider this executor exists for is exactly that
+                            // case. The caller rejects anything over MAX_FILE_BYTES.
+                            contentResolver.openInputStream(uri)?.use { readCapped(it, MAX_FILE_BYTES + 1) }
                         } catch (e: Throwable) {
                             null // unreadable, removed, or out of memory
                         }
@@ -995,6 +1001,25 @@ class ReporterActivity : Activity() {
         ByteArrayOutputStream().use {
             if (bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it)) it.toByteArray() else null
         }
+
+    /**
+     * Reads at most [limit] bytes from [stream] — a memory-bounded alternative to `readBytes()`
+     * for attachments whose size the content provider doesn't report (or misreports). Allocates at
+     * most [limit] bytes regardless of the true file length; the caller rejects a result that hits
+     * the cap as "too large".
+     */
+    private fun readCapped(stream: InputStream, limit: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0
+        while (total < limit) {
+            val n = stream.read(buffer, 0, minOf(buffer.size, limit - total))
+            if (n < 0) break
+            out.write(buffer, 0, n)
+            total += n
+        }
+        return out.toByteArray()
+    }
 
     private fun section(label: String, content: View, optional: Boolean = false): View {
         val col = LinearLayout(this).apply {
