@@ -11,6 +11,8 @@ import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -883,19 +885,35 @@ class ReporterActivity : Activity() {
         )
 
     /**
-     * The report is durably on disk but not delivered yet (offline / server unreachable). That's
-     * a SUCCESS from the user's point of view — the SDK will send it on reconnect — so it gets
-     * the success overlay, never the "Couldn't send report" error.
+     * The report is durably on disk but not delivered yet. That's a SUCCESS from the user's point
+     * of view — the SDK sends it on reconnect — so it gets the success overlay, never the
+     * "Couldn't send report" error. The queued outcome covers two cases: the device is offline, or
+     * the device is online but the server was momentarily unreachable (5xx / 429). Tell them apart
+     * by the device's connectivity right now, so we don't claim "you're offline" to someone who
+     * isn't (the copy is the only difference; both retry automatically).
      */
     private fun showQueued() =
         showOutcome(
             title = "Saved for later",
-            subtitle = "You’re offline — we’ll send it when you’re back online.",
+            subtitle = if (isOffline()) {
+                "You’re offline — we’ll send it when you’re back online."
+            } else {
+                "We couldn’t reach the server just now — we’ll retry automatically."
+            },
             idText = reportId,
             queued = true,
             tag = "catchdev.reporter.queued",
             doneTag = "catchdev.reporter.queued.done",
         )
+
+    /** Whether the device currently has no internet-capable network (best-effort; assumes online
+     *  if connectivity can't be read, so we never wrongly tell an online user they're offline). */
+    private fun isOffline(): Boolean {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return true
+        val caps = cm.getNetworkCapabilities(network) ?: return true
+        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
 
     /**
      * Success/queued overlay, laid out to match the iOS `SuccessOverlayView`: a circular
