@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the SDK watch for the network coming back (ConnectivityManager's default-network
+         callback) so reports queued while offline are flushed on reconnect. Read-only: it does
+         not expose location or any user data. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application>
         <activity

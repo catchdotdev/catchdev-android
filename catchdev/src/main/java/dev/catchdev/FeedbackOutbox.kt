@@ -1,0 +1,679 @@
+package dev.catchdev
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The raw bytes of an attachment that has NOT been uploaded yet. The reporter hands these to
+ * [CatchDev.submit], which persists them before touching the network (see [FeedbackOutbox]).
+ */
+internal class PendingBlob(
+    val kind: AttachmentKind,
+    val contentType: String,
+    val filename: String?,
+    val annotated: Boolean,
+    val data: ByteArray,
+)
+
+/**
+ * A durable, on-disk queue of feedback reports awaiting delivery — what lets a submission
+ * survive being offline or the app being killed. The report **and the bytes of every
+ * not-yet-uploaded attachment** are written to disk BEFORE any network call, and the entry is
+ * deleted only once the backend acks the report (or permanently rejects it).
+ *
+ * Idempotency comes from the report's stable `reportId` (the server dedupes on it), so
+ * replaying a "sent but unacknowledged" report is safe.
+ *
+ * **An upload is recorded in exactly ONE place: the blob's own descriptor.** When a blob's bytes
+ * reach R2, the reference they earned — the blob's *receipt* — is written into
+ * `blobs/<n>.json` (a single atomic write), and only then are the bytes deleted. An entry's
+ * `report.attachments` is DERIVED from the receipts when it is read back ([entry]), never stored
+ * a second time. So a reference and its bytes can never disagree, and if the receipt cannot be
+ * written (disk full) NOTHING is dropped — the bytes stay pending and the retry re-uploads them
+ * (at worst one orphaned object in R2, never a lost attachment). The previous design recorded an
+ * upload in two places — append the reference to `report.json`, then delete the bytes — where a
+ * failed rewrite of `report.json` threw straight out of the delivery worker.
+ *
+ * On-disk layout, one folder per entry (rooted in `noBackupFilesDir` — see [defaultDirectory]):
+ * ```
+ * <noBackupFilesDir>/catchdev/outbox/<reportId>/
+ *   report.json          # the report AS SUBMITTED; written once, never rewritten
+ *   blobs/<n>.bin        # pending attachment bytes, not yet uploaded (deleted once they land)
+ *   blobs/<n>.json       # that blob's descriptor (kind, contentType, …) + its receipt, once uploaded
+ * ```
+ *
+ * Plain `java.io` + `org.json`, no dependencies. Directory-injectable for tests. All public
+ * methods are synchronized — the delivery worker and a fresh submit can touch it concurrently —
+ * and **none of them throws**: an outbox mutation escaping a background executor would kill the
+ * host process and strand the reporter on its un-dismissable "Sending report…" overlay.
+ *
+ * **Exactly one in-memory [Entry] per report at a time.** A worker takes ownership of an entry
+ * with [hold] before delivering it; [pending] hides held entries from everyone else and the caps
+ * never evict one. Two live copies of the same entry would be a correctness bug, not just wasted
+ * work: each would upload the same bytes and one would POST the report before the other's
+ * receipts were written.
+ */
+internal class FeedbackOutbox(
+    private val root: File,
+    maxEntries: Int = MAX_ENTRIES,
+    maxBytes: Long = MAX_BYTES,
+) {
+    private val maxEntries: Int = maxEntries.coerceAtLeast(1)
+    private val maxBytes: Long = maxBytes.coerceAtLeast(1)
+
+    /** One persisted attachment whose bytes are still awaiting upload. */
+    internal class PersistedBlob(
+        val index: Int,
+        val kind: AttachmentKind,
+        val contentType: String,
+        val filename: String?,
+        val annotated: Boolean,
+        val file: File,
+    )
+
+    /**
+     * A persisted report plus the blobs still awaiting upload. `report.attachments` already
+     * carries the receipts of every blob that has landed, so a replay only uploads what is left.
+     */
+    internal class Entry(
+        val reportId: String,
+        val report: FeedbackReport,
+        val directory: File,
+        val blobs: List<PersistedBlob>,
+    )
+
+    private val lock = Any()
+
+    /**
+     * Report ids currently owned by a delivery worker. In-memory only and by design: after a
+     * process death nothing is in flight, so every entry is up for grabs again on the next start.
+     */
+    private val held = mutableSetOf<String>()
+
+    /**
+     * Take ownership of an entry. Returns false when another worker already owns it — that
+     * worker will deliver it and report the outcome, so the caller must leave it alone.
+     *
+     * Call this BEFORE [enqueue] for a brand-new report: the entry becomes visible to
+     * [pending] the instant `report.json` lands, and a connectivity flush firing in that window
+     * would otherwise load a second copy of it (see the class doc).
+     */
+    fun hold(reportId: String): Boolean = synchronized(lock) { held.add(reportId) }
+
+    /** Give up ownership taken with [hold]. Always call it, even when delivery threw. */
+    fun release(reportId: String) = synchronized(lock) {
+        held.remove(reportId)
+        Unit
+    }
+
+    /**
+     * Persist a report and its pending attachment bytes. Returns false only when the payload
+     * can't be *written* (no disk space, unwritable directory) — the caller then falls back to a
+     * best-effort in-memory send.
+     *
+     * An entry larger than the whole byte budget is still persisted: refusing it would mean an
+     * offline user with one big recording loses the report outright, which is precisely what the
+     * outbox exists to prevent. [enforceCapacity] keeps such an entry AND refuses to let it
+     * cannibalise the others.
+     *
+     * Deliberately returns no [Entry]: disk is the source of truth, and the delivery worker reads
+     * it back itself ([entry]). Handing the caller a live [Entry] here is exactly how a stale
+     * second copy used to reach the network.
+     *
+     * Blocking disk IO: call off the main thread.
+     */
+    fun enqueue(report: FeedbackReport, blobs: List<PendingBlob>): Boolean = synchronized(lock) {
+        val directory = File(root, report.reportId)
+        try {
+            val blobsDir = File(directory, BLOBS)
+            if (!blobsDir.mkdirs() && !blobsDir.isDirectory) return false
+            blobs.forEachIndexed { index, blob ->
+                File(blobsDir, "$index.bin").writeBytes(blob.data)
+                writeAtomically(File(blobsDir, "$index.json"), descriptorJson(index, blob))
+            }
+            // report.json is written LAST: an entry only counts once it exists, so a crash
+            // mid-write leaves a partial folder that headers() skips (and reaps).
+            writeAtomically(File(directory, REPORT), report.toJson().toString())
+            enforceCapacity(keep = report.reportId)
+            true
+        } catch (e: Throwable) {
+            // A half-written entry has no readable report.json, so nothing can see it — and the
+            // blob bytes already written would sit on disk forever, counted by no cap. Take the
+            // folder with us and let the caller fall back to an in-memory send.
+            runCatching { directory.deleteRecursively() }
+            false
+        }
+    }
+
+    /**
+     * Every pending entry not owned by another worker, oldest first. Corrupt/partial folders are
+     * skipped and reaped.
+     */
+    fun pending(): List<Entry> = synchronized(lock) {
+        headersLocked()
+            .filter { it.reportId !in held }
+            .mapNotNull { loadLocked(File(root, it.reportId)) }
+    }
+
+    /** Load one entry fresh from disk — the only way a delivery worker may obtain an [Entry]. */
+    fun entry(reportId: String): Entry? = synchronized(lock) { loadLocked(File(root, reportId)) }
+
+    /**
+     * Record that a blob's bytes reached R2: write its **receipt** (the reference they earned)
+     * into the blob's descriptor with one atomic write, and only then delete the bytes. Doing
+     * this per attachment is what makes a replay skip uploads that already succeeded; a crash
+     * between the R2 PUT and the receipt orphans at most one object in R2 — never a duplicate
+     * report, never a lost reference.
+     *
+     * **Never throws, and never drops anything it failed to record.** If the receipt cannot be
+     * written (disk full, directory gone) the bytes stay exactly where they are and the retry
+     * re-uploads them. The old implementation rewrote `report.json` here and let the resulting
+     * `IOException` escape the delivery worker entirely — killing the executor thread, hanging
+     * the reporter's "Sending report…" overlay, and aborting the rest of the flush.
+     *
+     * Idempotent per blob index: a descriptor that already carries a receipt records nothing.
+     * (A `report.attachments.contains(attachment)` check could not do this job — a second upload
+     * of the same bytes earns a *different* R2 key, so the two references never compare equal and
+     * the same evidence would be listed twice.)
+     */
+    fun markUploaded(reportId: String, blobIndex: Int, attachment: Attachment) = synchronized(lock) {
+        val descriptor = descriptorLocked(reportId, blobIndex) ?: return@synchronized
+        if (descriptor.attachment != null) return@synchronized // already recorded
+        val recorded = runCatching {
+            writeAtomically(
+                File(blobsDirectory(reportId), "$blobIndex.json"),
+                descriptor.copy(attachment = attachment).toJson(),
+            )
+        }.isSuccess
+        // The receipt did NOT land: do NOT touch the bytes. They are the only copy of the user's
+        // evidence, and the retry re-uploads them.
+        if (!recorded) return@synchronized
+        runCatching { File(blobsDirectory(reportId), "$blobIndex.bin").delete() }
+        Unit
+    }
+
+    /**
+     * The receipt for one blob: the R2 reference it earned, or null if it never uploaded. This is
+     * the *proof* a delivery needs before it may treat missing bytes as "already uploaded" and
+     * ship the report without them — see [OutboxDelivery.deliver].
+     */
+    fun uploadedAttachment(reportId: String, blobIndex: Int): Attachment? =
+        synchronized(lock) { descriptorLocked(reportId, blobIndex)?.attachment }
+
+    /**
+     * Discard one blob the server refused for good (413 too large, unsupported type) while
+     * KEEPING the entry. The permanent-rejection rule is about the report POST; applying it to an
+     * attachment hop would destroy the user's typed message — and every attachment that already
+     * uploaded — over one file the server will refuse identically on every retry.
+     */
+    fun dropBlob(reportId: String, blobIndex: Int) = synchronized(lock) {
+        runCatching { File(blobsDirectory(reportId), "$blobIndex.bin").delete() }
+        runCatching { File(blobsDirectory(reportId), "$blobIndex.json").delete() }
+        Unit
+    }
+
+    /** Remove a delivered (or permanently rejected) entry. */
+    fun remove(reportId: String) = synchronized(lock) {
+        runCatching { File(root, reportId).deleteRecursively() }
+        Unit
+    }
+
+    /** Every entry on disk, held ones included. */
+    fun count(): Int = synchronized(lock) { headersLocked().size }
+
+    /**
+     * Total *payload* bytes currently queued: the bytes still awaiting upload. Bytes that already
+     * reached R2 no longer count — they are gone from disk, and their receipt is a few hundred.
+     */
+    fun totalBytes(): Long = synchronized(lock) { headersLocked().sumOf { it.byteCost } }
+
+    /** Wipe the outbox (used by [CatchDev.clearOutboxForTesting] so test launches are hermetic). */
+    fun clear() = synchronized(lock) {
+        runCatching { root.deleteRecursively() }
+        held.clear()
+    }
+
+    // MARK: - Private
+
+    /** One blob's on-disk descriptor: what it is, plus its receipt once its bytes have landed. */
+    private data class Descriptor(
+        val index: Int,
+        val kind: AttachmentKind,
+        val contentType: String,
+        val filename: String?,
+        val annotated: Boolean,
+        /** The R2 reference the bytes earned. Null while they are still pending. */
+        val attachment: Attachment?,
+    ) {
+        fun toJson(): String =
+            JSONObject().apply {
+                put("kind", kind.wire)
+                put("contentType", contentType)
+                filename?.let { put("filename", it) }
+                if (annotated) put("annotated", true)
+                attachment?.let { put("attachment", it.toJson()) }
+            }.toString()
+
+        companion object {
+            fun fromJson(index: Int, json: JSONObject) =
+                Descriptor(
+                    index = index,
+                    kind = AttachmentKind.values().firstOrNull { it.wire == json.stringOrNull("kind") }
+                        ?: AttachmentKind.FILE,
+                    contentType = json.stringOrNull("contentType") ?: "application/octet-stream",
+                    filename = json.stringOrNull("filename"),
+                    annotated = json.optBoolean("annotated", false),
+                    attachment = json.optJSONObject("attachment")?.let { Attachment.fromJson(it) },
+                )
+        }
+    }
+
+    /** Just enough of an entry to ORDER and BOUND it — no attachment bytes are read. */
+    private class Header(val reportId: String, val time: String, val byteCost: Long)
+
+    private fun blobsDirectory(reportId: String) = File(File(root, reportId), BLOBS)
+
+    private fun descriptorJson(index: Int, blob: PendingBlob): String =
+        Descriptor(index, blob.kind, blob.contentType, blob.filename, blob.annotated, attachment = null).toJson()
+
+    /** Write via a temp file + rename, so a reader never sees a half-written file. */
+    private fun writeAtomically(target: File, contents: String) {
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeText(contents)
+        if (!temp.renameTo(target)) {
+            // Rename can fail on exotic filesystems; fall back to a direct write.
+            target.writeText(contents)
+            temp.delete()
+        }
+    }
+
+    private fun readReport(folder: File): FeedbackReport? {
+        val json = runCatching { JSONObject(File(folder, REPORT).readText()) }.getOrNull() ?: return null
+        return FeedbackReport.fromJson(json)
+    }
+
+    /** Every blob descriptor of one entry (pending AND uploaded), ordered by index. */
+    private fun descriptorsLocked(folder: File): List<Descriptor> {
+        val files = File(folder, BLOBS).listFiles() ?: return emptyList()
+        val descriptors = mutableListOf<Descriptor>()
+        for (file in files) {
+            if (!file.name.endsWith(".json")) continue
+            val index = file.name.removeSuffix(".json").toIntOrNull() ?: continue
+            val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: continue
+            descriptors += Descriptor.fromJson(index, json)
+        }
+        return descriptors.sortedBy { it.index }
+    }
+
+    private fun descriptorLocked(reportId: String, index: Int): Descriptor? {
+        val file = File(blobsDirectory(reportId), "$index.json")
+        val json = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        return Descriptor.fromJson(index, json)
+    }
+
+    /**
+     * Load one entry. `report.attachments` is the report AS SUBMITTED plus the receipts of every
+     * blob that has already landed — the receipts are the single authority on what reached R2 —
+     * and `blobs` lists only the ones whose bytes are still there to upload.
+     */
+    private fun loadLocked(folder: File): Entry? {
+        val report = readReport(folder) ?: return null
+        val descriptors = descriptorsLocked(folder)
+        report.attachments = report.attachments + descriptors.mapNotNull { it.attachment }
+        val pending = descriptors.mapNotNull { descriptor ->
+            if (descriptor.attachment != null) return@mapNotNull null
+            val bytes = File(File(folder, BLOBS), "${descriptor.index}.bin")
+            // A descriptor with neither a receipt nor its bytes is not deliverable — treat it as
+            // gone rather than shipping a reference to nothing.
+            if (!bytes.isFile) return@mapNotNull null
+            PersistedBlob(
+                index = descriptor.index,
+                kind = descriptor.kind,
+                contentType = descriptor.contentType,
+                filename = descriptor.filename,
+                annotated = descriptor.annotated,
+                file = bytes,
+            )
+        }
+        return Entry(report.reportId, report, folder, pending)
+    }
+
+    /**
+     * Every entry's header, oldest first — by the report's own ISO-8601 time (lexicographic ==
+     * chronological), with the id as a tie-break so eviction and flushing are deterministic.
+     * Corrupt/half-written folders are reaped on the way past, as are bytes whose receipt is
+     * already on disk (the residue of a crash between the two).
+     */
+    private fun headersLocked(): List<Header> {
+        val folders = root.listFiles() ?: return emptyList()
+        val headers = mutableListOf<Header>()
+        for (folder in folders) {
+            if (!folder.isDirectory) continue
+            val report = readReport(folder)
+            if (report == null) {
+                // No (or unreadable) report.json: a crashed enqueue or a corrupt payload. Nothing
+                // can see it and no cap accounts for its bytes — reap it.
+                runCatching { folder.deleteRecursively() }
+                continue
+            }
+            var pendingBytes = 0L
+            for (descriptor in descriptorsLocked(folder)) {
+                val bytes = File(File(folder, BLOBS), "${descriptor.index}.bin")
+                if (!bytes.isFile) continue
+                if (descriptor.attachment != null) {
+                    // The receipt IS the reference; these bytes are no longer deliverable.
+                    runCatching { bytes.delete() }
+                    continue
+                }
+                pendingBytes += bytes.length()
+            }
+            headers += Header(report.reportId, report.time, pendingBytes)
+        }
+        return headers.sortedWith(compareBy({ it.time }, { it.reportId }))
+    }
+
+    /**
+     * Bound the outbox by BOTH a max entry count and a total byte budget (a screen recording can
+     * be ~25 MB), evicting oldest-first. Identical to the Apple SDK's rule — a divergence here
+     * would mean the two platforms destroy different reports on the same input.
+     *
+     * Two entries are never the victim: the one just enqueued (`keep`) and any entry a worker is
+     * mid-delivery on. Deleting a held entry's folder out from under its worker is the worst bug
+     * this queue can have — the worker finds the blob gone and the report would ship without its
+     * evidence.
+     *
+     * **A single entry bigger than the whole byte budget is KEPT** — losing the user's report
+     * because their recording was large is worse than briefly overshooting — **and it is not
+     * allowed to cannibalise the others either.** When the bytes that must survive no matter what
+     * (the pinned entries; or, with none pinned, the newest — the outbox never evicts its last
+     * one) already exceed the budget, evicting the rest could never bring the outbox under it, so
+     * the byte cap steps aside and only the count cap applies. Otherwise: evict oldest-first while
+     * `count > maxEntries`, then while `totalBytes > maxBytes` and more than one entry remains.
+     */
+    private fun enforceCapacity(keep: String?) {
+        val headers = headersLocked().toMutableList() // oldest first; also reaps half-written entries
+        fun isPinned(header: Header) = header.reportId == keep || header.reportId in held
+        fun evict(index: Int) {
+            val victim = headers.removeAt(index)
+            runCatching { File(root, victim.reportId).deleteRecursively() }
+        }
+
+        // 1. Count cap.
+        var index = 0
+        while (headers.size > maxEntries && index < headers.size) {
+            if (isPinned(headers[index])) {
+                index += 1
+                continue
+            }
+            evict(index)
+        }
+
+        // 2. Byte cap — but only when evicting can actually get us under it.
+        val pinned = headers.filter { isPinned(it) }
+        val floor = if (pinned.isEmpty()) headers.lastOrNull()?.byteCost ?: 0L else pinned.sumOf { it.byteCost }
+        if (floor > maxBytes) return
+
+        var total = headers.sumOf { it.byteCost }
+        index = 0
+        while (total > maxBytes && headers.size > 1 && index < headers.size) {
+            if (isPinned(headers[index])) {
+                index += 1
+                continue
+            }
+            total -= headers[index].byteCost
+            evict(index)
+        }
+    }
+
+    internal companion object {
+        const val REPORT = "report.json"
+        const val BLOBS = "blobs"
+
+        /** Caps: 50 entries AND 50 MB — screen recordings can be ~25 MB each. */
+        const val MAX_ENTRIES = 50
+        const val MAX_BYTES = 50L * 1024 * 1024
+
+        private const val DIRECTORY = "catchdev/outbox"
+
+        /**
+         * Default root: `<noBackupFilesDir>/catchdev/outbox`.
+         *
+         * **Not `filesDir`.** The outbox holds the user's unsent feedback *text*, their email,
+         * screenshots of whatever screen they were on, and screen recordings. Everything under
+         * `filesDir` is swept up by Android **Auto Backup** (uploaded to the user's Google Drive)
+         * and by **Device-to-Device transfer** by default — so a queued report would be copied off
+         * the device before it was ever delivered, and could resurface on a different phone.
+         * `noBackupFilesDir` (API 21+) is excluded from both, with no manifest change and no
+         * cooperation required from the host app. The Apple SDK excludes the same data with
+         * `isExcludedFromBackup`.
+         *
+         * Internal storage, never the cache dir: the system may evict caches under disk pressure.
+         */
+        fun defaultDirectory(context: Context): File = File(context.noBackupFilesDir, DIRECTORY)
+
+        /** Where SDKs before the no-backup move kept the outbox — inside the backed-up `filesDir`. */
+        fun legacyDirectory(context: Context): File = File(context.filesDir, DIRECTORY)
+
+        /**
+         * Move an outbox left behind by an older SDK under [legacyDirectory] into
+         * [defaultDirectory], so an upgrade neither abandons the user's queued reports nor keeps
+         * backing them up. Per-entry `renameTo` (same volume ⇒ O(1)), falling back to a copy; an
+         * entry that cannot be moved is left where it is rather than deleted, and the legacy root
+         * is removed only once it is empty.
+         *
+         * Blocking disk IO: call off the main thread. Safe to call on every start — it no-ops
+         * once the legacy directory is gone. Never throws.
+         */
+        fun migrateLegacyDirectory(context: Context) {
+            val legacy = runCatching { legacyDirectory(context) }.getOrNull() ?: return
+            if (!runCatching { legacy.isDirectory }.getOrDefault(false)) return
+            val target = runCatching { defaultDirectory(context) }.getOrNull() ?: return
+            runCatching { target.mkdirs() }
+            for (entry in runCatching { legacy.listFiles() }.getOrNull().orEmpty()) {
+                runCatching {
+                    val destination = File(target, entry.name)
+                    when {
+                        // Already migrated (or re-submitted): the new root wins, drop the stale copy.
+                        destination.exists() -> entry.deleteRecursively()
+                        entry.renameTo(destination) -> Unit
+                        entry.copyRecursively(destination, overwrite = true) -> entry.deleteRecursively()
+                        else -> Unit
+                    }
+                }
+            }
+            runCatching { if (legacy.listFiles().orEmpty().isEmpty()) legacy.delete() }
+        }
+    }
+}
+
+/**
+ * Drains the [FeedbackOutbox]: for each entry, upload the pending attachment blobs (recording
+ * each one's receipt as it lands), POST the report, and delete the entry only once the backend
+ * acks it.
+ *
+ * Blocking — always run on a background executor.
+ */
+internal class OutboxDelivery(
+    private val outbox: FeedbackOutbox,
+    private val client: FeedbackClient,
+    private val uploader: AttachmentUploader,
+) {
+    /** The three terminal states of a submission. `Queued` is a success, not an error. */
+    internal sealed class Outcome {
+        /**
+         * The backend acked the report; [feedbackId] is the server's id — or, if the response
+         * carried none, the report's own `reportId` (see [deliver]). Never empty.
+         */
+        data class Delivered(val feedbackId: String) : Outcome()
+
+        /** Durably on disk, not yet delivered (offline / server unavailable). Retried later. */
+        object Queued : Outcome()
+
+        /** Permanently rejected (4xx) or unsendable — the entry is gone; surface an error. */
+        data class Rejected(val error: Throwable) : Outcome()
+    }
+
+    /**
+     * Coalesces overlapping flushes. Launch, reconnect and every foreground can all fire one, and
+     * a drain of a full outbox takes minutes on a weak link — queueing a second copy of it behind
+     * the first would just re-walk the entries the first is already delivering.
+     */
+    private val flushing = AtomicBoolean(false)
+
+    /**
+     * Deliver the entry with this id, **(re)loading it from disk**. The caller must already own
+     * it ([FeedbackOutbox.hold]) and must [FeedbackOutbox.release] it afterwards.
+     *
+     * Loading here rather than accepting a caller-held [FeedbackOutbox.Entry] is what makes
+     * "one live copy per report" enforceable: an [FeedbackOutbox.Entry] handed in from elsewhere
+     * could be a stale snapshot whose `report.attachments` is missing receipts another worker
+     * already wrote.
+     *
+     * Returns [Outcome.Queued] when the entry is no longer on disk (evicted by the caps while the
+     * delivery was pending) — there is nothing to send and nothing to report as delivered.
+     */
+    fun deliverHeld(reportId: String, configuration: Configuration): Outcome =
+        deliverIfPresent(reportId, configuration) ?: Outcome.Queued
+
+    /** [deliverHeld], but `null` — rather than [Outcome.Queued] — when the entry is gone from disk. */
+    private fun deliverIfPresent(reportId: String, configuration: Configuration): Outcome? {
+        val entry = outbox.entry(reportId) ?: return null
+        return deliver(entry, configuration)
+    }
+
+    /**
+     * Deliver every pending entry, oldest first. Stops at the first entry that stays queued.
+     * Each entry is owned for the duration of its delivery, so an entry a submit is already
+     * delivering is skipped rather than sent a second time.
+     *
+     * [FeedbackOutbox.pending] supplies the *ids* to try, never the payload to send: delivering
+     * the entries ahead of it takes seconds, during which the entry can advance on disk (a
+     * receipt written, a blob's bytes dropped). Every entry is therefore re-read under its hold,
+     * via [deliverIfPresent].
+     */
+    fun flush(configuration: Configuration, onOutcome: (Outcome) -> Unit) {
+        if (!flushing.compareAndSet(false, true)) return // a drain is already in progress
+        try {
+            for (queued in outbox.pending()) {
+                val reportId = queued.reportId
+                if (!outbox.hold(reportId)) continue // another worker owns it
+                val outcome =
+                    try {
+                        deliverIfPresent(reportId, configuration)
+                    } finally {
+                        outbox.release(reportId)
+                    }
+                // Gone from disk (evicted by the caps while we worked through the queue ahead of
+                // it): nothing to send, and nothing to report either way.
+                if (outcome == null) continue
+                onOutcome(outcome)
+                if (outcome is Outcome.Queued) return // still unreachable — don't hammer the network
+            }
+        } finally {
+            flushing.set(false)
+        }
+    }
+
+    /**
+     * Upload the entry's pending blobs, then POST the report.
+     *
+     * The two hops fail on completely different terms, which is why they are NOT in one
+     * try/catch:
+     *
+     *  - **An attachment hop** (mint or R2 PUT) rejected for good (413 too large, unsupported
+     *    type, …) drops **only that blob** and delivery continues. Treating it as the report's
+     *    rejection would delete the entry — destroying the user's typed message, their email, and
+     *    every attachment that already uploaded — over one file the server refused, identically
+     *    on every retry. A *retryable* attachment failure (offline / 5xx / 429) keeps the entry
+     *    AND the blob for the next flush.
+     *  - **The report POST** is the only hop whose permanent 4xx is a verdict on the report, and
+     *    so the only one that may delete the entry.
+     *
+     * Nothing here may throw: the outbox mutators are non-throwing by contract, and the two
+     * network calls are caught. [Outcome] is always returned, so the reporter's overlay always
+     * clears and the host's listener always hears about the report.
+     */
+    private fun deliver(entry: FeedbackOutbox.Entry, configuration: Configuration): Outcome {
+        val report = entry.report
+        for (blob in entry.blobs) {
+            // `readBytes` allocates the whole file — a 25 MB attachment on a host near its heap
+            // cap throws OutOfMemoryError, which is an *Error*, not an Exception. Catch Throwable
+            // so it lands in the "bytes unavailable" branch below (retryable) rather than
+            // unwinding the worker.
+            val data = try {
+                blob.file.readBytes()
+            } catch (error: Throwable) {
+                null
+            }
+            if (data == null) {
+                // The bytes we were told are still pending are GONE or unreadable (an FS hiccup,
+                // credential-encrypted storage on a direct-boot device, an OOM above). "Gone" may
+                // only be read as "already uploaded" when the outbox can PROVE it — i.e. it holds
+                // a RECEIPT for this exact blob. Without that proof the honest answer is a
+                // retryable failure: shipping the report with nothing in hand would POST it
+                // *without* its evidence, and the 2xx ack would then delete the entry and make the
+                // loss permanent.
+                val receipt = outbox.uploadedAttachment(entry.reportId, blob.index)
+                if (receipt == null) {
+                    CatchDev.log("blob ${blob.index} of ${entry.reportId} is unreadable with no receipt — retrying later")
+                    return Outcome.Queued
+                }
+                if (receipt !in report.attachments) report.attachments = report.attachments + receipt
+                continue
+            }
+            val attachment =
+                try {
+                    uploader.upload(data, blob.kind, blob.contentType, blob.filename, blob.annotated, configuration)
+                } catch (error: Throwable) {
+                    if (!isPermanent(error)) return Outcome.Queued // retry the whole entry later
+                    // The server refused THESE BYTES for good. Drop the blob, keep the report.
+                    CatchDev.log("attachment ${blob.index} permanently rejected (${error.message}) — dropped")
+                    outbox.dropBlob(entry.reportId, blob.index)
+                    continue
+                }
+            // Records the receipt and drops the bytes. Non-throwing: if the receipt cannot be
+            // written it keeps the bytes and the retry re-uploads them (one orphan in R2 at worst).
+            outbox.markUploaded(entry.reportId, blob.index, attachment)
+            report.attachments = report.attachments + attachment
+        }
+        return try {
+            val id = client.sendBlocking(report, configuration)
+            outbox.remove(entry.reportId) // ACK-THEN-DELETE
+            // A 2xx with no id in the body is still a delivery; hand the host the stable
+            // reportId rather than an empty string it can't do anything with.
+            Outcome.Delivered(id.ifEmpty { entry.reportId })
+        } catch (error: Throwable) {
+            if (isPermanent(error)) {
+                // The server's permanent "no" (bad key, payload too large, malformed) — retrying
+                // forever is pointless, so the entry goes.
+                outbox.remove(entry.reportId)
+                Outcome.Rejected(error)
+            } else {
+                // Offline / 5xx / rate-limited: keep the entry, retry on reconnect / next start.
+                Outcome.Queued
+            }
+        }
+    }
+
+    internal companion object {
+        /**
+         * The 4xx codes that mean "not now", not "no": a rate limit (429 — which our own
+         * back-to-back reconnect flush can provoke), a request timeout (408), 425 Too Early, and
+         * 407 Proxy Authentication Required (an intercepting proxy's verdict, never our
+         * backend's). Deleting a durable entry on one of these would destroy a report — and the
+         * user's attachment bytes with it — that the backend never even saw.
+         */
+        private val RETRYABLE_STATUSES = setOf(407, 408, 425, 429)
+
+        /**
+         * A 4xx is the server's permanent "no" — except [RETRYABLE_STATUSES]. 5xx and transport
+         * errors are always retryable.
+         */
+        fun isPermanent(error: Throwable): Boolean =
+            error is CatchDevError.Server &&
+                error.status in 400..499 &&
+                error.status !in RETRYABLE_STATUSES
+    }
+}

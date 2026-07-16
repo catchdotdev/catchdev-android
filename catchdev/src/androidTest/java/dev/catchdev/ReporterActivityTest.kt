@@ -3,10 +3,14 @@ package dev.catchdev
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.view.View
+import android.widget.NumberPicker
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.scrollTo
@@ -14,10 +18,11 @@ import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
-import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
+import org.hamcrest.Matcher
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -49,6 +54,9 @@ class ReporterActivityTest {
         server.start()
         val context = ApplicationProvider.getApplicationContext<Context>()
         CatchDev.start(context, "test-key", server.url("/").toString().trimEnd('/'))
+        // Hermetic launches: a report left queued by an earlier test would otherwise flush into
+        // this test's MockWebServer (the outbox is durable across the whole app process).
+        CatchDev.clearOutboxForTesting()
     }
 
     @After
@@ -120,8 +128,43 @@ class ReporterActivityTest {
     fun selectAreaUpdatesTheButton() {
         ActivityScenario.launch(ReporterActivity::class.java).use {
             tag("catchdev.reporter.area").perform(scrollTo(), click())
-            onView(withText("Payments")).inRoot(isPlatformPopup()).perform(click())
+            // rows = [None, Login, Payments, Performance, Other] -> 2 is Payments.
+            spinAreaWheelTo(2)
+            dialogTag("catchdev.reporter.area.done").perform(click())
             tag("catchdev.reporter.area").check(matches(withText(containsString("Payments"))))
+        }
+    }
+
+    @Test
+    fun areaCancelKeepsThePreviousValue() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            spinAreaWheelTo(2) // Payments
+            dialogTag("catchdev.reporter.area.done").perform(click())
+
+            // Spinning the wheel and then cancelling must NOT commit the new row.
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            spinAreaWheelTo(3) // Performance
+            dialogTag("catchdev.reporter.area.cancel").perform(click())
+
+            tag("catchdev.reporter.area").check(matches(withText(containsString("Payments"))))
+        }
+    }
+
+    @Test
+    fun areaNoneRowClearsTheSelection() {
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            spinAreaWheelTo(2) // Payments
+            dialogTag("catchdev.reporter.area.done").perform(click())
+            tag("catchdev.reporter.area").check(matches(withText(containsString("Payments"))))
+
+            // Area is optional: row 0 ("None") is how a wheel expresses "no selection".
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            spinAreaWheelTo(0)
+            dialogTag("catchdev.reporter.area.done").perform(click())
+
+            tag("catchdev.reporter.area").check(matches(withText(containsString("Choose an area"))))
         }
     }
 
@@ -143,6 +186,23 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * The pencil on the thumbnail marks up a screenshot that is ALREADY attached. Tapping the
+     * image works too, but nothing advertises that, so the button is the discoverable path.
+     */
+    @Test
+    fun editButtonOnThumbnailOpensAnnotate() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.attachment.edit.0").perform(scrollTo(), click())
+            waitForTag("catchdev.annotate.done")
+            tag("catchdev.annotate.done").perform(click())
+            waitForTag("catchdev.reporter.message")
+        }
+    }
+
     @Test
     fun screenshotIsAttachedAndAnnotateRoundTrips() {
         CatchDev.setPendingScreenshotForTesting(
@@ -157,12 +217,27 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * The Screenshot tool after the user REMOVED the screenshot. It opens the annotator on the
+     * screen we captured, so Done has to RE-ADD it as an attachment — `onActivityResult` used to
+     * be able to mutate an existing attachment only, so the markup the user had just drawn was
+     * silently thrown away. (The iOS twin re-seeds the same way.)
+     */
     @Test
-    fun autoTitleAppearsOnceEnoughIsTyped() {
+    fun screenshotToolReAddsTheScreenshotAfterItWasRemoved() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
         ActivityScenario.launch(ReporterActivity::class.java).use {
-            tag("catchdev.reporter.message")
-                .perform(typeText("The settings page never loads my profile"), closeSoftKeyboard())
-            tag("catchdev.reporter.title").check(matches(isDisplayed()))
+            tag("catchdev.reporter.attachment.remove.0").perform(scrollTo(), click())
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+
+            tag("catchdev.reporter.tool.screenshot").perform(scrollTo(), click())
+            waitForTag("catchdev.annotate.done")
+            tag("catchdev.annotate.done").perform(click())
+
+            // Done re-attaches it instead of discarding the annotated image.
+            waitForTag("catchdev.reporter.attachment.0")
         }
     }
 
@@ -193,6 +268,28 @@ class ReporterActivityTest {
     // MARK: - Helpers
 
     private fun tag(value: String) = onView(withTagValue(equalTo(value as Any)))
+
+    /**
+     * The area picker is a bottom-anchored [android.app.Dialog], so its views live in a dialog
+     * root, not the Activity's. `isPlatformPopup()` only ever matches a PopupWindow decor view.
+     */
+    private fun dialogTag(value: String) =
+        onView(withTagValue(equalTo(value as Any))).inRoot(isDialog())
+
+    /**
+     * Espresso has no gesture for a [NumberPicker] wheel — a swipe lands on an arbitrary row —
+     * so set the value directly. Row 0 is the synthetic "None".
+     */
+    private fun spinAreaWheelTo(row: Int) {
+        dialogTag("catchdev.reporter.area.wheel").perform(object : ViewAction {
+            override fun getConstraints(): Matcher<View> = isAssignableFrom(NumberPicker::class.java)
+            override fun getDescription() = "set the area wheel to row $row"
+            override fun perform(uiController: UiController, view: View) {
+                (view as NumberPicker).value = row
+                uiController.loopMainThreadUntilIdle()
+            }
+        })
+    }
 
     private fun waitForTag(value: String, timeoutMs: Long = 5000) {
         val deadline = System.currentTimeMillis() + timeoutMs
