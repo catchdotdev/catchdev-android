@@ -27,6 +27,14 @@ internal object ScreenshotCapturer {
     /** How a window is captured. */
     internal enum class Method { PIXEL_COPY, DRAW_VIEW }
 
+    /**
+     * How the last screenshot that was actually captured got taken; null until one is. Logged
+     * (with debug logging on) and read by the instrumented test that proves each API level takes
+     * its own path.
+     */
+    @Volatile
+    internal var lastCaptureMethod: Method? = null
+
     /** `PixelCopy.request(Window, …)` was added in API 26 (O); before that, draw the views. */
     internal fun methodFor(sdkInt: Int): Method =
         if (sdkInt >= Build.VERSION_CODES.O) Method.PIXEL_COPY else Method.DRAW_VIEW
@@ -55,7 +63,7 @@ internal object ScreenshotCapturer {
                         requestPixelCopy(window, decor, callback) // the listener delivers it
                         return
                     }
-                    else -> drawViewHierarchy(decor)
+                    else -> drawViewHierarchy(decor).also { captured(Method.DRAW_VIEW) }
                 }
             } catch (error: Throwable) {
                 // Throwable, not Exception: the Android 7 crash was a NoSuchMethodError, an Error.
@@ -71,9 +79,17 @@ internal object ScreenshotCapturer {
         PixelCopy.request(
             window,
             bitmap,
-            { result -> callback(if (result == PixelCopy.SUCCESS) bitmap else null) },
+            { result ->
+                if (result == PixelCopy.SUCCESS) captured(Method.PIXEL_COPY) else CatchDev.log("PixelCopy failed with result $result")
+                callback(if (result == PixelCopy.SUCCESS) bitmap else null)
+            },
             Handler(Looper.getMainLooper()),
         )
+    }
+
+    private fun captured(method: Method) {
+        lastCaptureMethod = method
+        CatchDev.log("screenshot captured with ${if (method == Method.PIXEL_COPY) "PixelCopy" else "View.draw"} on API ${Build.VERSION.SDK_INT}")
     }
 
     private fun drawViewHierarchy(decor: View): Bitmap {

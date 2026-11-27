@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Allow cleartext HTTP so instrumented tests can hit a local MockWebServer. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:usesCleartextTraffic="true" />
+    <application android:usesCleartextTraffic="true">
+        <!-- A plain host screen for the real-capture test (ScreenshotCaptureTest). Test APK only. -->
+        <activity
+            android:name="dev.catchdev.CaptureHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
 </manifest>
