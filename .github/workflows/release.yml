@@ -1,33 +1,74 @@
 name: Release
 
-# Publishes the AAR to GitHub Packages (Maven) when a semver tag is pushed.
+# Uploads the SDK to Maven Central (Sonatype Central Portal) when a version tag is pushed.
+# Nothing publishes on a branch push.
 #
-# DEFERRED UNTIL PUBLIC: Maven Central (Sonatype Central Portal) publishing is added at
-# public launch — it needs GPG signing keys and serves a public artifact. For the private
-# phase, consumers resolve from GitHub Packages with a token.
+# Cut a release: bump SdkInfo.VERSION on main, then tag that commit with the same version:
+#   git tag -a 0.2.0 -m 0.2.0 && git push origin 0.2.0
+#
+# The upload lands as a deployment on central.sonatype.com → Deployments. Once it shows
+# VALIDATED, click "Publish" there. A Maven Central release is permanent (it can never be
+# deleted or replaced), so that click is the last check. Switch the task below to
+# `publishAndReleaseToMavenCentral` to release without it.
+#
+# Repository secrets (Settings → Secrets and variables → Actions):
+#   MAVEN_CENTRAL_USERNAME  Central Portal user token, username half (not the account login)
+#   MAVEN_CENTRAL_PASSWORD  Central Portal user token, password half
+#   SIGNING_KEY             ASCII-armored private key: gpg --armor --export-secret-keys <fingerprint>
+#   SIGNING_KEY_PASSWORD    that key's passphrase
 
 on:
   push:
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
 
+permissions:
+  contents: read
+
 jobs:
   publish:
-    name: Publish to GitHub Packages
+    name: Publish to Maven Central
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
-      - name: Publish
+
+      # The published version comes from SdkInfo.VERSION (the version the SDK reports to the
+      # backend), so a tag that disagrees with it would release under the wrong number.
+      - name: Check the tag matches SdkInfo.VERSION
+        run: |
+          version=$(sed -n 's/.*const val VERSION = "\(.*\)".*/\1/p' catchdev/src/main/java/dev/catchdev/SdkInfo.kt)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match SdkInfo.VERSION ($version). Tag the commit that sets it."
+            exit 1
+          fi
+
+      - name: Check the publishing secrets are set
         env:
-          CATCHDEV_VERSION: ${{ github.ref_name }}
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew :catchdev:publishReleasePublicationToGitHubPackagesRepository
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SIGNING_KEY SIGNING_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing"
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: ./gradlew :catchdev:testDebugUnitTest
+
+      - name: Upload to the Central Portal
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew :catchdev:publishToMavenCentral

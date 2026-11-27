@@ -17,35 +17,21 @@ looking at → they annotate it and add a note → it lands in your catch.dev da
 
 ## Installation
 
-The repo is private during early development, so the SDK is published to **GitHub Packages**.
-Add the repo (with a GitHub token that has `read:packages`) and the dependency:
+> **Early access**: the SDK is not on a public Maven repository yet. It publishes to
+> **Maven Central** at public launch — until then, email
+> [support@catch.dev](mailto:support@catch.dev) for early access.
 
-```kotlin
-// settings.gradle.kts
-dependencyResolutionManagement {
-    repositories {
-        google()
-        mavenCentral()
-        maven {
-            url = uri("https://maven.pkg.github.com/catchdotdev/catchdev-android")
-            credentials {
-                username = providers.gradleProperty("gpr.user").orNull ?: System.getenv("GITHUB_ACTOR")
-                password = providers.gradleProperty("gpr.token").orNull ?: System.getenv("GITHUB_TOKEN")
-            }
-        }
-    }
-}
-```
+### Maven Central (at public launch)
+
+Android projects include `mavenCentral()` in their repositories by default, so the
+dependency is the only line to add:
 
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.1.0")
+    implementation("dev.catch:catchdev-android:0.2.0")
 }
 ```
-
-> Once the repo is public, the SDK will also be on **Maven Central** (`dev.catch:catchdev-android`)
-> with no repository/token setup required.
 
 ## Quick start
 
@@ -186,4 +172,4 @@ adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache-2.0 — see [LICENSE](LICENSE).

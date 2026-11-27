@@ -1,7 +1,9 @@
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
 
 android {
@@ -47,13 +49,6 @@ android {
             isIncludeAndroidResources = true
         }
     }
-
-    // Registers the `release` component so it can be published (sources jar included).
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
-    }
 }
 
 dependencies {
@@ -70,49 +65,56 @@ dependencies {
 }
 
 // Single source of truth for the version: SdkInfo.VERSION (also sent to the backend as
-// `sdkVersion`). A release supplies CATCHDEV_VERSION (the git tag); local/dev uses SdkInfo.
+// `sdkVersion`). The release workflow refuses a tag that doesn't match it.
 val sdkVersion = Regex("VERSION = \"([^\"]+)\"")
     .find(file("src/main/java/dev/catchdev/SdkInfo.kt").readText())
-    ?.groupValues?.get(1) ?: "0.0.0"
+    ?.groupValues?.get(1) ?: error("VERSION not found in SdkInfo.kt")
 
-// Built-in maven-publish → GitHub Packages (private phase).
-// Maven Central (signing + Sonatype Central Portal) is added at public launch.
-publishing {
-    publications {
-        register<MavenPublication>("release") {
-            groupId = "dev.catch"
-            artifactId = "catchdev-android"
-            version = System.getenv("CATCHDEV_VERSION") ?: sdkVersion
+// Maven Central through the Sonatype Central Portal. com.vanniktech.maven.publish is a
+// build-only plugin (it never reaches consumers) that covers the POM, the sources and javadoc
+// jars, signing, and the Portal upload; Gradle has no built-in Portal upload.
+// .github/workflows/release.yml runs `publishToMavenCentral` on a version tag — never on a push.
+mavenPublishing {
+    coordinates("dev.catch", "catchdev-android", sdkVersion)
+    configure(AndroidSingleVariantLibrary(variant = "release", sourcesJar = true, publishJavadocJar = true))
+    publishToMavenCentral()
 
-            afterEvaluate {
-                from(components["release"])
-            }
+    // Central rejects unsigned artifacts. CI supplies the key as Gradle properties
+    // (ORG_GRADLE_PROJECT_signingInMemoryKey / ..._signingInMemoryKeyPassword); without
+    // them, publishToMavenLocal still works, unsigned.
+    if (providers.gradleProperty("signingInMemoryKey").isPresent) {
+        signAllPublications()
+    }
 
-            pom {
-                name.set("CatchDev Android")
-                description.set("Shake-to-report user feedback SDK for Android, by catch.dev.")
-                url.set("https://github.com/catchdotdev/catchdev-android")
-                licenses {
-                    license {
-                        name.set("Apache License, Version 2.0")
-                        url.set("https://www.apache.org/licenses/LICENSE-2.0")
-                    }
-                }
-                scm {
-                    url.set("https://github.com/catchdotdev/catchdev-android")
-                    connection.set("scm:git:git://github.com/catchdotdev/catchdev-android.git")
-                }
+    // Org identity only — never a person (the POM is public and permanent).
+    pom {
+        name.set("CatchDev Android")
+        description.set("Shake-to-report user feedback SDK for Android, by catch.dev.")
+        url.set("https://catch.dev/docs/android")
+        licenses {
+            license {
+                name.set("Apache License, Version 2.0")
+                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                distribution.set("repo")
             }
         }
-    }
-    repositories {
-        maven {
-            name = "GitHubPackages"
-            url = uri("https://maven.pkg.github.com/catchdotdev/catchdev-android")
-            credentials {
-                username = System.getenv("GITHUB_ACTOR")
-                password = System.getenv("GITHUB_TOKEN")
+        organization {
+            name.set("catch.dev")
+            url.set("https://catch.dev")
+        }
+        developers {
+            developer {
+                id.set("catch.dev")
+                name.set("Catch Team")
+                email.set("support@catch.dev")
+                organization.set("catch.dev")
+                organizationUrl.set("https://catch.dev")
             }
+        }
+        scm {
+            url.set("https://github.com/catchdotdev/catchdev-android")
+            connection.set("scm:git:https://github.com/catchdotdev/catchdev-android.git")
+            developerConnection.set("scm:git:ssh://git@github.com/catchdotdev/catchdev-android.git")
         }
     }
 }
