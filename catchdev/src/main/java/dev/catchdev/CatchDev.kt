@@ -219,6 +219,17 @@ object CatchDev {
         get() = synchronized(lock) { screenshotAttachmentEnabled }
         set(value) = synchronized(lock) { screenshotAttachmentEnabled = value }
 
+    /**
+     * Whether the SDK records the screens the user visits (by activity), sent with each report
+     * as its breadcrumbs. Defaults to `true`. Turn it off if screen titles can contain personal
+     * data: no new screens are recorded, though each report still names the screen it was sent
+     * from. The same switch as iOS's `isAutomaticBreadcrumbsEnabled`.
+     */
+    @JvmStatic
+    var isAutomaticBreadcrumbsEnabled: Boolean
+        get() = synchronized(lock) { breadcrumbsEnabled }
+        set(value) = synchronized(lock) { breadcrumbsEnabled = value }
+
     /** Print SDK diagnostics to logcat (tag `CatchDev`). Off by default. */
     @JvmStatic
     var isDebugLoggingEnabled: Boolean
@@ -227,9 +238,10 @@ object CatchDev {
 
     /**
      * Whether the SDK captures the host app's FAILED network calls for the reporter's
-     * "Failed network calls" diagnostic. Off by default. Android has no process-wide HTTP
-     * hook, so when enabled the host feeds failures via [recordFailedRequest] — typically
-     * from a one-line OkHttp `Interceptor` or an `HttpURLConnection` wrapper (see README).
+     * "Failed network calls" diagnostic. Off by default. The SDK doesn't intercept the host's
+     * networking, so when enabled the host feeds failures via [recordFailedRequest], typically
+     * from a one-line OkHttp `Interceptor`. Example:
+     * https://catch.dev/docs/android#failed-network-calls
      */
     @JvmStatic
     var isNetworkCaptureEnabled: Boolean
@@ -316,6 +328,9 @@ object CatchDev {
 
     /** Number of breadcrumbs currently in the trail, for the diagnostics summary. */
     internal fun breadcrumbCount(): Int = synchronized(lock) { breadcrumbs.size }
+
+    /** The trail is process-wide, so tests start from an empty one. */
+    internal fun clearBreadcrumbsForTesting() = synchronized(lock) { breadcrumbs.clear() }
 
     internal fun isNetworkCaptureOn(): Boolean = synchronized(lock) { networkCaptureEnabled }
 
@@ -694,7 +709,7 @@ object CatchDev {
     }
 
     /** Append a visited screen to the bounded breadcrumb trail (no-op when disabled). */
-    private fun recordBreadcrumb(screen: String) {
+    internal fun recordBreadcrumb(screen: String) {
         synchronized(lock) {
             if (!breadcrumbsEnabled) return
             breadcrumbs.addLast(Breadcrumb(screen, Timestamps.now()))

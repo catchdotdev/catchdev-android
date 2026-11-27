@@ -4,11 +4,11 @@ import java.net.URI
 
 /**
  * Bounded store of FAILED host network calls for the reporter's "Failed network calls"
- * diagnostic. Unlike iOS (which can swizzle `URLSessionConfiguration` globally), Android
- * has no process-wide HTTP hook, so capture is **opt-in and host-fed**: the host enables it
- * (`CatchDev.isNetworkCaptureEnabled = true`) and reports failures via
- * `CatchDev.recordFailedRequest(...)` — typically from a one-line OkHttp `Interceptor` or an
- * `HttpURLConnection` wrapper (see the README). Records are REDACTED to
+ * diagnostic. As on iOS, the SDK doesn't intercept the host's networking (that would break
+ * its cookies, auth and certificate pinning), so capture is **opt-in and host-fed**: the host
+ * enables it (`CatchDev.isNetworkCaptureEnabled = true`) and reports failures via
+ * `CatchDev.recordFailedRequest(...)`, typically from a one-line OkHttp `Interceptor`
+ * (https://catch.dev/docs/android#failed-network-calls). Records are REDACTED to
  * method + scheme://host/path + status.
  */
 internal object CatchDevNetworkCapture {

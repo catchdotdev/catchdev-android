@@ -76,10 +76,15 @@ CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
 // scrolling wheel, so a long list is fine. Area stays optional — the wheel has a
 // "None" row. Set an empty list to hide the Area field entirely.
 CatchDev.areas = listOf("Checkout", "Search", "Profile", "Notifications")
+CatchDev.isAutomaticBreadcrumbsEnabled = false  // stop recording visited screens
+CatchDev.isNetworkCaptureEnabled = true         // include failed requests you record
 CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
 CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback
 CatchDev.presentReporter()                      // open the reporter manually
 ```
+
+The full options reference, including a failed-request recorder for OkHttp:
+[catch.dev/docs/android](https://catch.dev/docs/android#_4-options).
 
 ## How it works
 

@@ -1,0 +1,71 @@
+package dev.catchdev;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import android.content.Context;
+import java.util.Arrays;
+import java.util.Collections;
+import org.junit.After;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
+
+/**
+ * The options as Java code writes them, as catch.dev/docs/android shows them. A Kotlin change
+ * that breaks a Java spelling (a missing @JvmStatic, a renamed accessor) stops this compiling.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33)
+public class JavaApiTest {
+    /** Compiled, not run: these act on a real app, the network or the outbox. */
+    @SuppressWarnings("unused")
+    private static void compiledOnly(Context context) {
+        CatchDev.start(context, "ck_your_key");
+        CatchDev.recordFailedRequest("GET", "https://api.example.com/cart", 500);
+        CatchDev.presentReporter();
+    }
+
+    @After
+    public void restoreDefaults() {
+        CatchDev.setUser(null, null);
+        CatchDev.setMetadata(Collections.<String, String>emptyMap());
+        CatchDev.setEnvironment(null);
+        CatchDev.setAreas(CatchDev.DEFAULT_AREAS);
+        CatchDev.setContactFieldEnabled(false);
+        CatchDev.setScreenshotAttachmentEnabled(true);
+        CatchDev.setAutomaticBreadcrumbsEnabled(true);
+        CatchDev.setNetworkCaptureEnabled(false);
+        CatchDev.setShakeToReportEnabled(true);
+        CatchDev.setOnFeedbackSentListener(null);
+        CatchDev.setDebugLoggingEnabled(false);
+    }
+
+    @Test
+    public void everyOptionHasAJavaSpelling() {
+        CatchDev.setUser("123", "user@example.com");
+        CatchDev.setUserEmail("user@example.com");
+        CatchDev.setMetadata(Collections.singletonMap("screen", "Checkout"));
+        CatchDev.putMetadata("cartId", "42");
+        CatchDev.setEnvironment("production");
+        CatchDev.setAreas(Arrays.asList("Checkout", "Search"));
+        CatchDev.setContactFieldEnabled(true);
+        CatchDev.setScreenshotAttachmentEnabled(false);
+        CatchDev.setAutomaticBreadcrumbsEnabled(false);
+        CatchDev.setNetworkCaptureEnabled(true);
+        CatchDev.setShakeToReportEnabled(false);
+        CatchDev.setOnFeedbackSentListener((ok, id, error) -> { });
+        CatchDev.setDebugLoggingEnabled(true);
+
+        assertEquals(Arrays.asList("Checkout", "Search"), CatchDev.getAreas());
+        assertTrue(CatchDev.isContactFieldEnabled());
+        assertFalse(CatchDev.isScreenshotAttachmentEnabled());
+        assertFalse(CatchDev.isAutomaticBreadcrumbsEnabled());
+        assertTrue(CatchDev.isNetworkCaptureEnabled());
+        assertFalse(CatchDev.isShakeToReportEnabled());
+        assertTrue(CatchDev.isDebugLoggingEnabled());
+        assertEquals(4, CatchDev.DEFAULT_AREAS.size());
+    }
+}
