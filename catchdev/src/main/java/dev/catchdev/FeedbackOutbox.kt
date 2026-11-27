@@ -3,6 +3,7 @@ package dev.catchdev
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -21,7 +22,9 @@ internal class PendingBlob(
  * A durable, on-disk queue of feedback reports awaiting delivery — what lets a submission
  * survive being offline or the app being killed. The report **and the bytes of every
  * not-yet-uploaded attachment** are written to disk BEFORE any network call, and the entry is
- * deleted only once the backend acks the report (or permanently rejects it).
+ * deleted only once the backend has acked the report AND stored every attachment — or has
+ * permanently rejected the report, or the SDK has given up on the attachments (see
+ * [OutboxDelivery]).
  *
  * Idempotency comes from the report's stable `reportId` (the server dedupes on it), so
  * replaying a "sent but unacknowledged" report is safe.
@@ -42,6 +45,7 @@ internal class PendingBlob(
  *   report.json          # the report AS SUBMITTED; written once, never rewritten
  *   blobs/<n>.bin        # pending attachment bytes, not yet uploaded (deleted once they land)
  *   blobs/<n>.json       # that blob's descriptor (kind, contentType, …) + its receipt, once uploaded
+ *   attempts             # how many acked-but-incomplete deliveries this entry has had (absent = 0)
  * ```
  *
  * Plain `java.io` + `org.json`, no dependencies. Directory-injectable for tests. All public
@@ -203,16 +207,22 @@ internal class FeedbackOutbox(
         synchronized(lock) { descriptorLocked(reportId, blobIndex)?.attachment }
 
     /**
-     * Discard one blob the server refused for good (413 too large, unsupported type) while
-     * KEEPING the entry. The permanent-rejection rule is about the report POST; applying it to an
-     * attachment hop would destroy the user's typed message — and every attachment that already
-     * uploaded — over one file the server will refuse identically on every retry.
+     * Count one more delivery attempt that reached the backend (the report POST got a 2xx) but
+     * left attachments missing, and return the new total. It lives in the entry's own `attempts`
+     * file — `report.json` is written once and never rewritten — so it survives process death.
+     * Offline attempts never get here, so time spent offline never uses up the limit.
+     *
+     * Never throws. If the count can't be written, this attempt's total is still returned; the
+     * next attempt re-reads the old value, which can only postpone giving up, never lose data.
      */
-    fun dropBlob(reportId: String, blobIndex: Int) = synchronized(lock) {
-        runCatching { File(blobsDirectory(reportId), "$blobIndex.bin").delete() }
-        runCatching { File(blobsDirectory(reportId), "$blobIndex.json").delete() }
-        Unit
+    fun recordIncompleteAttempt(reportId: String): Int = synchronized(lock) {
+        val next = attemptsLocked(reportId) + 1
+        runCatching { writeAtomically(File(File(root, reportId), ATTEMPTS), next.toString()) }
+        next
     }
+
+    /** The count [recordIncompleteAttempt] has reached for this entry; 0 for a fresh one. */
+    fun incompleteAttempts(reportId: String): Int = synchronized(lock) { attemptsLocked(reportId) }
 
     /** Remove a delivered (or permanently rejected) entry. */
     fun remove(reportId: String) = synchronized(lock) {
@@ -274,6 +284,9 @@ internal class FeedbackOutbox(
     private class Header(val reportId: String, val time: String, val byteCost: Long)
 
     private fun blobsDirectory(reportId: String) = File(File(root, reportId), BLOBS)
+
+    private fun attemptsLocked(reportId: String): Int =
+        runCatching { File(File(root, reportId), ATTEMPTS).readText().trim().toInt() }.getOrDefault(0)
 
     private fun descriptorJson(index: Int, blob: PendingBlob): String =
         Descriptor(index, blob.kind, blob.contentType, blob.filename, blob.annotated, attachment = null).toJson()
@@ -397,7 +410,17 @@ internal class FeedbackOutbox(
         fun isPinned(header: Header) = header.reportId == keep || header.reportId in held
         fun evict(index: Int) {
             val victim = headers.removeAt(index)
+            // Never silent. An entry with recorded attempts has already had its report acked,
+            // so only its unsent attachments are lost; any other entry loses the whole report.
+            val delivered = attemptsLocked(victim.reportId) > 0
             runCatching { File(root, victim.reportId).deleteRecursively() }
+            CatchDev.warn(
+                if (delivered) {
+                    "outbox full: gave up on the attachments of report ${victim.reportId} (the report itself was delivered)"
+                } else {
+                    "outbox full: dropped report ${victim.reportId} before it could be delivered"
+                },
+            )
         }
 
         // 1. Count cap.
@@ -430,6 +453,7 @@ internal class FeedbackOutbox(
     internal companion object {
         const val REPORT = "report.json"
         const val BLOBS = "blobs"
+        const val ATTEMPTS = "attempts"
 
         /** Caps: 50 entries AND 50 MB — screen recordings can be ~25 MB each. */
         const val MAX_ENTRIES = 50
@@ -489,9 +513,26 @@ internal class FeedbackOutbox(
 }
 
 /**
- * Drains the [FeedbackOutbox]: for each entry, upload the pending attachment blobs (recording
- * each one's receipt as it lands), POST the report, and delete the entry only once the backend
- * acks it.
+ * Drains the [FeedbackOutbox]. For each entry it tries every pending attachment blob (recording
+ * each one's receipt as it lands), then ALWAYS POSTs the report with every receipt so far, and
+ * deletes the entry only once the delivery is complete.
+ *
+ * The attachment rules — the same on both native SDKs:
+ *  - **Any attachment failure is retryable.** A non-2xx from the mint or the R2 PUT (403 and 413
+ *    included), a network error, or unreadable bytes leaves that blob pending. There is no
+ *    permanent per-attachment drop: a 4xx from R2 can be the backend's fault (a bad presigned URL)
+ *    and a backend deploy fixes it, while the bytes on disk are the user's only copy.
+ *  - **The report is POSTed anyway**, so its text reaches the dashboard even while R2 is broken.
+ *    Every retry re-POSTs with the same `reportId`: the backend keeps the attachments it already
+ *    stored and HEAD-checks only new keys. It never hands back upload URLs, so each retry mints
+ *    fresh ones.
+ *  - **Complete** = no blob failed AND the response either omits `attachments` (an older server)
+ *    or reports at least as many stored as were listed.
+ *  - **Bounded.** An incomplete delivery whose POST got a 2xx counts one attempt
+ *    ([FeedbackOutbox.recordIncompleteAttempt]); offline and 5xx passes don't. The SDK gives up
+ *    only when attempts >= [MAX_ATTACHMENT_ATTEMPTS] AND the report is at least [GIVE_UP_AGE_MS]
+ *    old, and says so: one warning per missing attachment, then
+ *    [Outcome.Rejected] with a [CatchDevAttachmentsNotDelivered].
  *
  * Blocking — always run on a background executor.
  */
@@ -500,19 +541,33 @@ internal class OutboxDelivery(
     private val client: FeedbackClient,
     private val uploader: AttachmentUploader,
 ) {
-    /** The three terminal states of a submission. `Queued` is a success, not an error. */
+    /** How one delivery attempt ended. Only [Delivered] and [Rejected] are final. */
     internal sealed class Outcome {
         /**
-         * The backend acked the report; [feedbackId] is the server's id — or, if the response
-         * carried none, the report's own `reportId` (see [deliver]). Never empty.
+         * The backend acked the report and stored every attachment; [feedbackId] is the server's
+         * id — or, if the response carried none, the report's own `reportId`. Never empty.
          */
         data class Delivered(val feedbackId: String) : Outcome()
 
-        /** Durably on disk, not yet delivered (offline / server unavailable). Retried later. */
+        /**
+         * Durably on disk; the backend wasn't reached (offline / 5xx / rate-limited). Retried
+         * later, and a success from the user's point of view.
+         */
         object Queued : Outcome()
 
-        /** Permanently rejected (4xx) or unsendable — the entry is gone; surface an error. */
-        data class Rejected(val error: Throwable) : Outcome()
+        /**
+         * The backend has the report — its text is in the dashboard as [feedbackId] — but not
+         * every attachment yet. Not final: the entry stays and the next flush retries the rest.
+         */
+        data class AttachmentsPending(val feedbackId: String) : Outcome()
+
+        /**
+         * Final failure; the entry is gone. Either the report POST was permanently rejected (a
+         * terminal 4xx; [feedbackId] is null), or the SDK gave up on attachments the backend
+         * never got ([error] is a [CatchDevAttachmentsNotDelivered] and [feedbackId] is the
+         * report's id on the backend).
+         */
+        data class Rejected(val error: Throwable, val feedbackId: String? = null) : Outcome()
     }
 
     /**
@@ -544,14 +599,15 @@ internal class OutboxDelivery(
     }
 
     /**
-     * Deliver every pending entry, oldest first. Stops at the first entry that stays queued.
+     * Deliver every pending entry, oldest first. Stops at the first entry that stays [Queued]
+     * (the backend is unreachable), but moves past one whose attachments are still pending: the
+     * backend answered, and one stuck upload must not hold back every report queued after it.
      * Each entry is owned for the duration of its delivery, so an entry a submit is already
      * delivering is skipped rather than sent a second time.
      *
      * [FeedbackOutbox.pending] supplies the *ids* to try, never the payload to send: delivering
      * the entries ahead of it takes seconds, during which the entry can advance on disk (a
-     * receipt written, a blob's bytes dropped). Every entry is therefore re-read under its hold,
-     * via [deliverIfPresent].
+     * receipt written). Every entry is therefore re-read under its hold, via [deliverIfPresent].
      */
     fun flush(configuration: Configuration, onOutcome: (Outcome) -> Unit) {
         if (!flushing.compareAndSet(false, true)) return // a drain is already in progress
@@ -577,87 +633,112 @@ internal class OutboxDelivery(
     }
 
     /**
-     * Upload the entry's pending blobs, then POST the report.
+     * One delivery attempt: try every pending blob, POST the report, then judge completeness.
+     * The rules are in the class doc.
      *
-     * The two hops fail on completely different terms, which is why they are NOT in one
-     * try/catch:
+     * Only the report POST can end the report: its terminal 4xx deletes the entry. An attachment
+     * failure never does, whatever its status.
      *
-     *  - **An attachment hop** (mint or R2 PUT) rejected for good (413 too large, unsupported
-     *    type, …) drops **only that blob** and delivery continues. Treating it as the report's
-     *    rejection would delete the entry — destroying the user's typed message, their email, and
-     *    every attachment that already uploaded — over one file the server refused, identically
-     *    on every retry. A *retryable* attachment failure (offline / 5xx / 429) keeps the entry
-     *    AND the blob for the next flush.
-     *  - **The report POST** is the only hop whose permanent 4xx is a verdict on the report, and
-     *    so the only one that may delete the entry.
-     *
-     * Nothing here may throw: the outbox mutators are non-throwing by contract, and the two
-     * network calls are caught. [Outcome] is always returned, so the reporter's overlay always
-     * clears and the host's listener always hears about the report.
+     * Nothing here may throw: the outbox mutators are non-throwing by contract, and the network
+     * calls are caught. An [Outcome] is always returned, so the reporter's overlay always clears
+     * and the host's listener always hears the final result.
      */
     private fun deliver(entry: FeedbackOutbox.Entry, configuration: Configuration): Outcome {
         val report = entry.report
+        val failures = mutableListOf<Pair<FeedbackOutbox.PersistedBlob, Throwable>>()
         for (blob in entry.blobs) {
             // `readBytes` allocates the whole file — a 25 MB attachment on a host near its heap
             // cap throws OutOfMemoryError, which is an *Error*, not an Exception. Catch Throwable
-            // so it lands in the "bytes unavailable" branch below (retryable) rather than
-            // unwinding the worker.
+            // so it lands in the "bytes unavailable" branch below rather than unwinding the worker.
             val data = try {
                 blob.file.readBytes()
             } catch (error: Throwable) {
                 null
             }
             if (data == null) {
-                // The bytes we were told are still pending are GONE or unreadable (an FS hiccup,
-                // credential-encrypted storage on a direct-boot device, an OOM above). "Gone" may
-                // only be read as "already uploaded" when the outbox can PROVE it — i.e. it holds
-                // a RECEIPT for this exact blob. Without that proof the honest answer is a
-                // retryable failure: shipping the report with nothing in hand would POST it
-                // *without* its evidence, and the 2xx ack would then delete the entry and make the
-                // loss permanent.
+                // Gone or unreadable bytes count as "already uploaded" only with PROOF: a receipt
+                // for this exact blob. Without one it is an ordinary failed blob — it stays
+                // pending, and the entry can't complete without it.
                 val receipt = outbox.uploadedAttachment(entry.reportId, blob.index)
-                if (receipt == null) {
-                    CatchDev.log("blob ${blob.index} of ${entry.reportId} is unreadable with no receipt — retrying later")
-                    return Outcome.Queued
+                if (receipt != null) {
+                    if (receipt !in report.attachments) report.attachments = report.attachments + receipt
+                } else {
+                    failures += blob to IOException("attachment bytes are unreadable")
                 }
-                if (receipt !in report.attachments) report.attachments = report.attachments + receipt
                 continue
             }
             val attachment =
                 try {
                     uploader.upload(data, blob.kind, blob.contentType, blob.filename, blob.annotated, configuration)
                 } catch (error: Throwable) {
-                    if (!isPermanent(error)) return Outcome.Queued // retry the whole entry later
-                    // The server refused THESE BYTES for good. Drop the blob, keep the report.
-                    CatchDev.log("attachment ${blob.index} permanently rejected (${error.message}) — dropped")
-                    outbox.dropBlob(entry.reportId, blob.index)
+                    failures += blob to error // any status, any network error: retry later
                     continue
                 }
-            // Records the receipt and drops the bytes. Non-throwing: if the receipt cannot be
-            // written it keeps the bytes and the retry re-uploads them (one orphan in R2 at worst).
+            // Records the receipt and drops the bytes. Non-throwing: if the receipt can't be
+            // written the bytes stay, and the ref still counts for THIS attempt.
             outbox.markUploaded(entry.reportId, blob.index, attachment)
             report.attachments = report.attachments + attachment
         }
-        return try {
-            val id = client.sendBlocking(report, configuration)
-            outbox.remove(entry.reportId) // ACK-THEN-DELETE
-            // A 2xx with no id in the body is still a delivery; hand the host the stable
-            // reportId rather than an empty string it can't do anything with.
-            Outcome.Delivered(id.ifEmpty { entry.reportId })
-        } catch (error: Throwable) {
-            if (isPermanent(error)) {
-                // The server's permanent "no" (bad key, payload too large, malformed) — retrying
-                // forever is pointless, so the entry goes.
-                outbox.remove(entry.reportId)
-                Outcome.Rejected(error)
-            } else {
-                // Offline / 5xx / rate-limited: keep the entry, retry on reconnect / next start.
-                Outcome.Queued
+
+        val sent =
+            try {
+                client.sendBlocking(report, configuration)
+            } catch (error: Throwable) {
+                if (isPermanent(error)) {
+                    // The backend's permanent "no" to the report itself (bad key, malformed) —
+                    // retrying forever is pointless, so the entry goes.
+                    outbox.remove(entry.reportId)
+                    return Outcome.Rejected(error)
+                }
+                // Offline / 5xx / rate-limited: keep everything, count nothing, retry later.
+                return Outcome.Queued
             }
+        // A 2xx with no id in the body is still a delivery; hand the host the stable reportId
+        // rather than an empty string it can't do anything with.
+        val feedbackId = sent.id.ifEmpty { entry.reportId }
+        val listed = report.attachments.size
+        val unstored = sent.attachmentsStored?.let { (listed - it).coerceAtLeast(0) } ?: 0
+        if (failures.isEmpty() && unstored == 0) {
+            outbox.remove(entry.reportId) // ACK-THEN-DELETE, attachments included
+            return Outcome.Delivered(feedbackId)
         }
+
+        val attempts = outbox.recordIncompleteAttempt(entry.reportId)
+        val missing = failures.size + unstored
+        if (!shouldGiveUp(attempts, report.time)) {
+            CatchDev.log("report ${entry.reportId}: $missing attachment(s) still missing after attempt $attempts — retrying later")
+            return Outcome.AttachmentsPending(feedbackId)
+        }
+        // Give up — loudly, one line per attachment, even with debug logging off.
+        for ((blob, error) in failures) {
+            CatchDev.warn(
+                "gave up on ${blob.kind.wire} attachment ${blob.index} of report ${entry.reportId} " +
+                    "after $attempts attempts: ${error.message}",
+            )
+        }
+        repeat(unstored) {
+            CatchDev.warn(
+                "gave up on an attachment of report ${entry.reportId} that the server did not store " +
+                    "($listed listed, ${sent.attachmentsStored} stored) after $attempts attempts",
+            )
+        }
+        outbox.remove(entry.reportId)
+        return Outcome.Rejected(
+            CatchDevAttachmentsNotDelivered(entry.reportId, missing, failures.firstOrNull()?.second),
+            feedbackId,
+        )
     }
 
     internal companion object {
+        /** Attempts that reached the backend before missing attachments may be given up... */
+        const val MAX_ATTACHMENT_ATTEMPTS = 5
+
+        /**
+         * ...and how old the report must be, by its own `time`. Both must hold, so a burst of
+         * foregrounds during a short R2 outage can't use up the attempts.
+         */
+        const val GIVE_UP_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
         /**
          * The 4xx codes that mean "not now", not "no": a rate limit (429 — which our own
          * back-to-back reconnect flush can provoke), a request timeout (408), 425 Too Early, and
@@ -668,12 +749,23 @@ internal class OutboxDelivery(
         private val RETRYABLE_STATUSES = setOf(407, 408, 425, 429)
 
         /**
-         * A 4xx is the server's permanent "no" — except [RETRYABLE_STATUSES]. 5xx and transport
-         * errors are always retryable.
+         * For the REPORT POST only: a 4xx is the server's permanent "no" — except
+         * [RETRYABLE_STATUSES]. 5xx and transport errors are always retryable. (Attachment hops
+         * are always retryable; see the class doc.)
          */
         fun isPermanent(error: Throwable): Boolean =
             error is CatchDevError.Server &&
                 error.status in 400..499 &&
                 error.status !in RETRYABLE_STATUSES
+
+        /**
+         * Whether an incomplete delivery may stop retrying. A `time` that doesn't parse can't
+         * prove the report is young, so only the attempt count applies to it.
+         */
+        fun shouldGiveUp(attempts: Int, reportTime: String, now: Long = System.currentTimeMillis()): Boolean {
+            if (attempts < MAX_ATTACHMENT_ATTEMPTS) return false
+            val sentAt = Timestamps.parse(reportTime) ?: return true
+            return now - sentAt >= GIVE_UP_AGE_MS
+        }
     }
 }

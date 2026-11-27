@@ -29,7 +29,15 @@ import java.util.concurrent.Executors
  */
 object CatchDev {
 
-    /** Java-friendly delivery callback. Invoked on the **main thread**. */
+    /**
+     * Java-friendly delivery callback. Invoked on the **main thread**, once per report, with its
+     * final outcome — never while it is merely queued or its attachments are still uploading.
+     *
+     * - `(true, feedbackId, null)`: the report and every attachment were delivered.
+     * - `(false, feedbackId, CatchDevAttachmentsNotDelivered)`: the report was delivered but the
+     *   SDK gave up on some attachments.
+     * - `(false, null, error)`: the report itself was rejected or could not be sent.
+     */
     fun interface OnFeedbackSentListener {
         fun onResult(success: Boolean, feedbackId: String?, error: Throwable?)
     }
@@ -317,8 +325,9 @@ object CatchDev {
      *
      * PERSIST FIRST — the disk write happens before any network call, so an offline send is
      * *queued*, never lost, and the reporter can honestly report success. [callback] receives
-     * [OutboxDelivery.Outcome.Queued] in that case (NOT an error); the host's
-     * [OnFeedbackSentListener] fires only on actual delivery (or permanent rejection).
+     * [OutboxDelivery.Outcome.Queued] in that case (NOT an error), or
+     * [OutboxDelivery.Outcome.AttachmentsPending] when the report landed but an attachment
+     * didn't; the host's [OnFeedbackSentListener] fires only on a final outcome.
      *
      * Blocking on the calling thread until the entry is on disk — call off the main thread.
      */
@@ -477,22 +486,49 @@ object CatchDev {
         }
     }
 
-    /** Fallback when nothing could be persisted: upload + POST straight from memory. */
+    /**
+     * Fallback when nothing could be persisted: upload + POST straight from memory, by the same
+     * rules as the outbox (try every attachment, always POST the report). With nothing on disk to
+     * retry from, an incomplete attempt is final at once; the reporter keeps the same report id,
+     * so tapping Send again re-sends and the backend dedupes.
+     */
     private fun sendWithoutOutbox(
         report: FeedbackReport,
         blobs: List<PendingBlob>,
         config: Configuration,
-    ): OutboxDelivery.Outcome =
-        try {
-            report.attachments = report.attachments +
-                blobs.map { uploader.upload(it.data, it.kind, it.contentType, it.filename, it.annotated, config) }
-            // Same normalization as the outbox path: never hand the host an empty feedback id.
-            val id = client.sendBlocking(report, config)
-            OutboxDelivery.Outcome.Delivered(id.ifEmpty { report.reportId })
-        } catch (error: Throwable) {
-            log("send failed and the report could not be persisted: ${error.message}")
-            OutboxDelivery.Outcome.Rejected(error)
+    ): OutboxDelivery.Outcome {
+        val failures = mutableListOf<Pair<PendingBlob, Throwable>>()
+        for (blob in blobs) {
+            try {
+                report.attachments = report.attachments +
+                    uploader.upload(blob.data, blob.kind, blob.contentType, blob.filename, blob.annotated, config)
+            } catch (error: Throwable) {
+                failures += blob to error
+            }
         }
+        val sent =
+            try {
+                client.sendBlocking(report, config)
+            } catch (error: Throwable) {
+                log("send failed and the report could not be persisted: ${error.message}")
+                return OutboxDelivery.Outcome.Rejected(error)
+            }
+        // Same normalization as the outbox path: never hand the host an empty feedback id.
+        val id = sent.id.ifEmpty { report.reportId }
+        val listed = report.attachments.size
+        val unstored = sent.attachmentsStored?.let { (listed - it).coerceAtLeast(0) } ?: 0
+        if (failures.isEmpty() && unstored == 0) return OutboxDelivery.Outcome.Delivered(id)
+        for ((blob, error) in failures) {
+            warn("attachment of kind ${blob.kind.wire} of report ${report.reportId} was not delivered (no outbox to retry from): ${error.message}")
+        }
+        repeat(unstored) {
+            warn("an attachment of report ${report.reportId} was not stored by the server ($listed listed, ${sent.attachmentsStored} stored)")
+        }
+        return OutboxDelivery.Outcome.Rejected(
+            CatchDevAttachmentsNotDelivered(report.reportId, failures.size + unstored, failures.firstOrNull()?.second),
+            id,
+        )
+    }
 
     /**
      * Flush the outbox whenever the device gets a network again. Needs `ACCESS_NETWORK_STATE`
@@ -525,8 +561,9 @@ object CatchDev {
     }
 
     /**
-     * Deliver the outcome to the host listener on the main thread. A durably *queued* report is
-     * NOT a delivery — the listener fires only once the backend has acked (or rejected) it.
+     * Deliver the outcome to the host listener on the main thread — final outcomes only. A
+     * durably *queued* report is NOT a delivery, and neither is a report whose attachments are
+     * still uploading: the listener fires once the whole report has landed, or for good failed.
      */
     private fun notifyListener(outcome: OutboxDelivery.Outcome) {
         val current = synchronized(lock) { listener } ?: return
@@ -534,13 +571,18 @@ object CatchDev {
             is OutboxDelivery.Outcome.Delivered ->
                 mainHandler.post { current.onResult(true, outcome.feedbackId, null) }
             is OutboxDelivery.Outcome.Rejected ->
-                mainHandler.post { current.onResult(false, null, outcome.error) }
-            OutboxDelivery.Outcome.Queued -> Unit
+                mainHandler.post { current.onResult(false, outcome.feedbackId, outcome.error) }
+            OutboxDelivery.Outcome.Queued, is OutboxDelivery.Outcome.AttachmentsPending -> Unit
         }
     }
 
     internal fun log(message: String) {
         if (synchronized(lock) { debugLogging }) Log.d(TAG, message)
+    }
+
+    /** Always logged, debug logging or not: for the SDK giving up on the user's data. */
+    internal fun warn(message: String) {
+        Log.w(TAG, message)
     }
 
     // ---- Lifecycle / shake wiring ----

@@ -2,9 +2,12 @@ package dev.catchdev
 
 import android.content.Context
 import android.os.Looper
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -157,13 +161,98 @@ class FeedbackListenerTest {
         assertEquals(401, (error as CatchDevError.Server).status)
     }
 
+    // MARK: - Attachments: final outcomes only
+
+    /** The report landed but its screenshot didn't: that's not final, so the host hears nothing yet. */
+    @Test
+    fun listenerStaysSilentWhileAttachmentsArePending() {
+        route(putStatus = { 403 })
+
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), submit("With a screenshot", listOf(screenshot())))
+
+        idle()
+        assertEquals("pending is not a final outcome", 0, delivered.size)
+        assertEquals("...and the entry waits for the retry", 1, outbox().count())
+    }
+
+    /** ...and once a retry lands the attachment, it fires — exactly once — as a success. */
+    @Test
+    fun listenerFiresOnceThePendingAttachmentFinallyLands() {
+        route(putStatus = { n -> if (n == 1) 403 else 200 }, stored = { n -> n - 1 })
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), submit("With a screenshot", listOf(screenshot())))
+        idle()
+        assertEquals(0, delivered.size)
+
+        CatchDev.flushOutbox()
+
+        awaitListener(1)
+        assertEquals(Triple(true, "fb_1", null), delivered.single())
+        assertEquals(0, outbox().count())
+    }
+
+    /**
+     * Giving up is a FAILURE that still names the report: `onResult(false, feedbackId, error)`,
+     * with an additive error type carrying the reportId, how many attachments are missing, and
+     * the underlying error. The warning is logged even with debug logging off.
+     */
+    @Test
+    fun listenerHearsAGiveUpAsAFailureCarryingTheReportsId() {
+        CatchDev.isDebugLoggingEnabled = false
+        route(putStatus = { 403 }, stored = { 0 })
+        // A week-old report that has already failed four attempts that reached the backend.
+        val old = FeedbackReport("Old report").apply { time = Timestamps.format(System.currentTimeMillis() - 8 * DAY_MS) }
+        val box = outbox()
+        assertTrue(box.enqueue(old, listOf(screenshot())))
+        repeat(4) { box.recordIncompleteAttempt(old.reportId) }
+
+        CatchDev.flushOutbox()
+
+        awaitListener(1)
+        val (success, feedbackId, error) = delivered.single()
+        assertTrue("giving up is a failure", !success)
+        assertEquals("but the report itself is on the backend", "fb_1", feedbackId)
+        error as CatchDevAttachmentsNotDelivered
+        assertEquals(old.reportId, error.reportId)
+        assertEquals(1, error.missingCount)
+        assertEquals(403, (error.underlyingError as CatchDevError.Server).status)
+        assertEquals(0, outbox().count())
+        assertTrue(
+            "never silent",
+            ShadowLog.getLogsForTag("CatchDev").any { it.type == Log.WARN && it.msg.contains("gave up on screenshot attachment 0 of report ${old.reportId}") },
+        )
+    }
+
+    /**
+     * With no durable outbox (the disk refuses the entry) there is nothing to retry from, so an
+     * incomplete attempt is final at once: the same failure, and the reporter's Send button
+     * re-sends under the same report id.
+     */
+    @Test
+    fun withoutADurableOutboxAnIncompleteSendFailsAtOnce() {
+        val root = FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext())
+        root.deleteRecursively()
+        root.parentFile!!.mkdirs()
+        root.writeText("a file where the outbox directory should be") // every enqueue now fails
+        route(putStatus = { 403 }, stored = { 0 })
+
+        val outcome = submit("No disk", listOf(screenshot())) as OutboxDelivery.Outcome.Rejected
+
+        assertEquals("fb_1", outcome.feedbackId)
+        assertEquals(1, (outcome.error as CatchDevAttachmentsNotDelivered).missingCount)
+        val (success, feedbackId, error) = delivered.single()
+        assertTrue(!success)
+        assertEquals("fb_1", feedbackId)
+        assertTrue(error is CatchDevAttachmentsNotDelivered)
+        assertTrue("the report itself was still POSTed", server.requestCount >= 3)
+    }
+
     // MARK: - Helpers
 
     /** Submit like the reporter does, and wait for the delivery worker to finish with it. */
-    private fun submit(message: String): OutboxDelivery.Outcome {
+    private fun submit(message: String, attachments: List<PendingBlob> = emptyList()): OutboxDelivery.Outcome {
         val done = CountDownLatch(1)
         var outcome: OutboxDelivery.Outcome? = null
-        CatchDev.submit(message = message) {
+        CatchDev.submit(message = message, attachments = attachments) {
             outcome = it
             done.countDown()
         }
@@ -189,4 +278,41 @@ class FeedbackListenerTest {
 
     private fun outbox() =
         FeedbackOutbox(FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext()))
+
+    private fun screenshot() =
+        PendingBlob(AttachmentKind.SCREENSHOT, "image/jpeg", "screenshot.jpg", annotated = false, data = byteArrayOf(1, 2, 3))
+
+    /**
+     * Route by path: every mint hands out a fresh key, [putStatus] answers the n-th R2 PUT, and
+     * the n-th report POST acks `fb_1` with [stored] attachments stored (omitted when null).
+     */
+    private fun route(putStatus: (Int) -> Int = { 200 }, stored: (Int) -> Int? = { null }) {
+        server.dispatcher = object : Dispatcher() {
+            private var mints = 0
+            private var puts = 0
+            private var posts = 0
+
+            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this) {
+                val path = request.path.orEmpty()
+                when {
+                    path == "/api/v1/feedback/upload-url" -> {
+                        val key = "k${++mints}"
+                        MockResponse().setResponseCode(200)
+                            .setBody("{\"uploadUrl\":\"${server.url("/put/$key")}\",\"key\":\"feedback/uploads/$key\"}")
+                    }
+                    path.startsWith("/put/") -> MockResponse().setResponseCode(putStatus(++puts))
+                    path == "/api/v1/feedback/report" -> {
+                        val count = stored(++posts)
+                        MockResponse().setResponseCode(200)
+                            .setBody(if (count == null) "{\"id\":\"fb_1\"}" else "{\"id\":\"fb_1\",\"attachments\":$count}")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val DAY_MS = 24L * 60 * 60 * 1000
+    }
 }

@@ -25,3 +25,26 @@ sealed class CatchDevError(message: String) : Exception(message) {
     /** The network request failed. */
     class Transport(val error: Throwable) : CatchDevError("Network error: ${error.message}")
 }
+
+/**
+ * The report reached the backend, but [missingCount] of its attachments never did and the SDK
+ * has stopped trying. Handed to [CatchDev.OnFeedbackSentListener] as
+ * `onResult(false, feedbackId, error)` — `feedbackId` is set, because the report itself is in
+ * the dashboard.
+ *
+ * The SDK retries a failed attachment on every flush (start, reconnect, foreground) and gives up
+ * only once it has failed on 5 attempts that reached the backend AND the report is at least
+ * 7 days old. Without a durable outbox (disk unwritable) there is nothing to retry from, so the
+ * first incomplete attempt is final; tapping Send again re-sends with the same report id.
+ *
+ * Its own type rather than a new [CatchDevError] case, so an exhaustive `when` over
+ * [CatchDevError] keeps compiling. Mirrors the Apple SDK's `CatchDevAttachmentsNotDelivered`.
+ */
+class CatchDevAttachmentsNotDelivered(
+    /** The report's client-generated id — the backend's idempotency key. */
+    val reportId: String,
+    /** How many of the report's attachments are not in the dashboard. */
+    val missingCount: Int,
+    /** The last upload error, or null when the backend just didn't store a reference. */
+    val underlyingError: Throwable?,
+) : Exception("$missingCount attachment(s) of report $reportId could not be delivered", underlyingError)

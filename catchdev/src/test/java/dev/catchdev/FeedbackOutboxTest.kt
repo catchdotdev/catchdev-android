@@ -1,6 +1,7 @@
 package dev.catchdev
 
 import android.content.Context
+import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -18,13 +19,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * The offline outbox: persist-first, upload-then-fold-in-refs, ack-then-delete, permanent
- * rejection on a terminal 4xx (but NOT on a retryable one — 429/408/425/407), stay queued on
- * transport failure, replay without duplicating work, exactly one worker per entry, and bounded
- * by both an entry count and a byte budget.
+ * rejection on a terminal 4xx from the REPORT POST (but NOT on a retryable one —
+ * 429/408/425/407), stay queued on transport failure, replay without duplicating work, exactly
+ * one worker per entry, and bounded by both an entry count and a byte budget.
+ *
+ * Attachments: every failure is retryable, the report is POSTed anyway, an incomplete delivery
+ * keeps the entry, and the SDK gives up only after 5 attempts that reached the backend AND once
+ * the report is 7 days old.
  *
  * Robolectric (for `org.json` + a real `filesDir`) with a loopback `MockWebServer` — the same
  * wire/replay pattern as `ReporterWireTest`.
@@ -90,6 +97,44 @@ class FeedbackOutboxTest {
             .setBody("{\"uploadUrl\":\"${server.url("/put/$key")}\",\"key\":\"feedback/uploads/$key\"}")
 
     private fun entryDir(reportId: String) = File(root, reportId)
+
+    private fun daysAgo(days: Int) = Timestamps.format(System.currentTimeMillis() - days * DAY_MS)
+
+    private fun ok(id: String, stored: Int? = null) =
+        MockResponse().setResponseCode(200)
+            .setBody(if (stored == null) "{\"id\":\"$id\"}" else "{\"id\":\"$id\",\"attachments\":$stored}")
+
+    /**
+     * Route by path rather than queue order, so a test can run many delivery attempts: every mint
+     * hands out a fresh key (`k1`, `k2`, … — as the backend does), [put] answers the n-th R2 PUT
+     * and [report] the n-th report POST.
+     */
+    private fun route(
+        put: (Int) -> MockResponse = { MockResponse().setResponseCode(200) },
+        report: (Int) -> MockResponse = { ok("fb_1") },
+    ) {
+        server.dispatcher = object : Dispatcher() {
+            private var mints = 0
+            private var puts = 0
+            private var posts = 0
+
+            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this) {
+                val path = request.path.orEmpty()
+                when {
+                    path == "/api/v1/feedback/upload-url" -> mint("k${++mints}")
+                    path.startsWith("/put/") -> put(++puts)
+                    path == "/api/v1/feedback/report" -> report(++posts)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+    }
+
+    /** Every request the server has received and nobody has taken yet, in order. */
+    private fun recorded(): List<RecordedRequest> =
+        generateSequence { server.takeRequest(100, TimeUnit.MILLISECONDS) }.toList()
+
+    private fun warnings() = ShadowLog.getLogsForTag("CatchDev").filter { it.type == Log.WARN }.map { it.msg }
 
     /** Android's `org.json` escapes `/` as `\/` — still valid JSON, just noisy to assert on. */
     private fun unescaped(body: String) = body.replace("\\/", "/")
@@ -171,41 +216,40 @@ class FeedbackOutboxTest {
         assertFalse(entryDir(report.reportId).exists())
     }
 
-    // MARK: - 4b. An attachment hop is NOT the report's verdict
+    // MARK: - 4b. An attachment failure is never final
 
     /**
-     * The report POST is the only hop whose permanent 4xx may delete the entry. A file the server
-     * refuses for good (413 too large, unsupported type) costs the user THAT FILE — never their
-     * typed message, their email, or the attachments that already uploaded. Deleting the entry
-     * here would destroy all of it, identically on every retry.
+     * Any attachment failure is retryable — this 413 from the mint included. A 4xx from the
+     * attachment path can be the backend's fault (the presigned URL it minted), which a deploy
+     * fixes, while the bytes on disk are the user's only copy. The report is POSTed anyway, so
+     * its text reaches the dashboard now, and the entry stays for the next flush.
      */
     @Test
-    fun anAttachmentRejectedForGoodIsDroppedAndTheReportIsStillDelivered() {
-        server.enqueue(MockResponse().setResponseCode(413)) // the mint says: too large, for good
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_1\"}")) // …report still lands
+    fun anAttachmentRefusedByTheMintStaysPendingAndTheReportStillLands() {
+        server.enqueue(MockResponse().setResponseCode(413)) // the mint refuses...
+        server.enqueue(ok("fb_1")) // ...and the report still lands
 
         val outbox = outbox()
         val report = report()
-        assertTrue("the entry must be persisted", outbox.enqueue(report, listOf(screenshot())))
-        val outcome = deliver(outbox, report.reportId)
+        assertTrue("the entry must be persisted", outbox.enqueue(report, listOf(screenshot(byteArrayOf(5, 5, 5)))))
 
-        assertEquals("the user's message is delivered, minus the rejected file", OutboxDelivery.Outcome.Delivered("fb_1"), outcome)
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
         assertEquals("/api/v1/feedback/upload-url", server.takeRequest().path)
-        val post = server.takeRequest()
-        assertEquals("/api/v1/feedback/report", post.path)
-        val body = unescaped(post.body.readUtf8())
-        assertTrue(body.contains("name=\"message\"\r\n\r\nLogin is broken"))
-        assertFalse("the rejected attachment ships no reference", body.contains("name=\"attachments\""))
-        assertEquals("delivered ⇒ the entry is gone", 0, outbox.count())
+        val body = unescaped(server.takeRequest().body.readUtf8())
+        assertTrue("the text is delivered right away", body.contains("name=\"message\"\r\n\r\nLogin is broken"))
+        assertFalse("with no reference to the missing upload", body.contains("name=\"attachments\""))
+        assertEquals("not delivered ⇒ still queued", 1, outbox.count())
+        assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
+        assertEquals("one real attempt counted", 1, outbox.incompleteAttempts(report.reportId))
     }
 
-    /** Only the offending blob is dropped: everything that already uploaded still ships. */
+    /** One failing blob holds back nothing else: what uploaded ships, and only the failure waits. */
     @Test
-    fun onlyTheRejectedAttachmentIsDroppedTheOthersStillShip() {
+    fun aFailedAttachmentDoesNotHoldBackTheOnesThatUploaded() {
         server.enqueue(mint("ok")) // blob 0: minted...
         server.enqueue(MockResponse().setResponseCode(200)) // ...and PUT
-        server.enqueue(MockResponse().setResponseCode(415)) // blob 1: unsupported type, for good
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_1\"}"))
+        server.enqueue(MockResponse().setResponseCode(415)) // blob 1: refused
+        server.enqueue(ok("fb_1", stored = 1))
 
         val outbox = outbox()
         val report = report()
@@ -213,53 +257,194 @@ class FeedbackOutboxTest {
         val refused = PendingBlob(AttachmentKind.FILE, "application/x-exe", "bad.exe", annotated = false, data = byteArrayOf(2, 2))
         assertTrue("the entry must be persisted", outbox.enqueue(report, listOf(good, refused)))
 
-        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
-
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
         repeat(3) { server.takeRequest() }
-        val body = unescaped(server.takeRequest().body.readUtf8())
-        assertTrue("the accepted attachment's ref rides along", body.contains("feedback/uploads/ok"))
-        assertFalse("the refused one does not", body.contains("bad.exe"))
-        assertEquals(0, outbox.count())
-    }
-
-    /** A 4xx on the R2 PUT itself (not the mint) is the same story: drop the blob, keep going. */
-    @Test
-    fun anAttachmentRejectedOnTheR2PutIsDroppedAndTheReportIsStillDelivered() {
-        server.enqueue(mint("abc"))
-        server.enqueue(MockResponse().setResponseCode(403)) // R2 refuses the PUT for good
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_1\"}"))
-
-        val outbox = outbox()
-        val report = report()
-        assertTrue("the entry must be persisted", outbox.enqueue(report, listOf(screenshot())))
-
-        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
-        assertFalse("the blob's bytes are gone — retrying it would fail identically", File(entryDir(report.reportId), "blobs/0.bin").exists())
-        assertEquals(0, outbox.count())
+        assertTrue("the uploaded ref rides along", unescaped(server.takeRequest().body.readUtf8()).contains("feedback/uploads/ok"))
+        val queued = outbox.entry(report.reportId)!!
+        assertEquals("only the refused blob is still pending", listOf(1), queued.blobs.map { it.index })
+        assertEquals("feedback/uploads/ok", queued.report.attachments.single().key)
     }
 
     /**
-     * A *retryable* attachment failure is the opposite: the bytes are still good, the network
-     * isn't. Keep the entry AND the blob and try the whole thing again later.
+     * The R2 PUT returns 403 — the failure dbd4f4f made common (a checksum the presigned URL
+     * should never have carried). It used to drop the screenshot for good. Now the next attempt
+     * mints a FRESH upload URL (a re-POST never hands one back), the PUT lands, and the re-POST
+     * carries it under the same reportId: the backend dedupes and stores the new attachment.
      */
     @Test
-    fun aRetryableAttachmentFailureKeepsTheEntryAndTheBlob() {
+    fun a403OnTheR2PutIsRetriedAndTheNextAttemptDeliversIt() {
+        route(
+            put = { n -> MockResponse().setResponseCode(if (n == 1) 403 else 200) },
+            report = { n -> ok("fb_1", stored = n - 1) }, // 0 stored after the 403, 1 after the retry
+        )
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, listOf(screenshot())))
+
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        val outcomes = mutableListOf<OutboxDelivery.Outcome>()
+        delivery(outbox).flush(config()) { outcomes += it }
+
+        assertEquals(listOf(OutboxDelivery.Outcome.Delivered("fb_1")), outcomes)
+        val requests = recorded()
+        assertEquals(
+            listOf("/api/v1/feedback/upload-url", "/put/k1", "/api/v1/feedback/report", "/api/v1/feedback/upload-url", "/put/k2", "/api/v1/feedback/report"),
+            requests.map { it.path },
+        )
+        val posts = requests.filter { it.path == "/api/v1/feedback/report" }.map { unescaped(it.body.readUtf8()) }
+        assertTrue("same idempotency key both times", posts.all { it.contains("name=\"reportId\"\r\n\r\n${report.reportId}") })
+        assertFalse(posts[0].contains("feedback/uploads/"))
+        assertTrue("the retry lists the freshly minted key", posts[1].contains("feedback/uploads/k2"))
+        assertEquals("complete ⇒ the entry is gone", 0, outbox.count())
+    }
+
+    /** A 5xx from the mint is the same story: the report lands, the blob waits. */
+    @Test
+    fun aMintServerErrorKeepsTheBlobButStillPostsTheReport() {
         server.enqueue(MockResponse().setResponseCode(503)) // the mint is having a bad day
+        server.enqueue(ok("fb_1"))
 
         val outbox = outbox()
         val report = report()
         assertTrue("the entry must be persisted", outbox.enqueue(report, listOf(screenshot(byteArrayOf(5, 5, 5)))))
 
-        assertEquals(OutboxDelivery.Outcome.Queued, deliver(outbox, report.reportId))
-        assertEquals("the report was never even POSTed", 1, server.requestCount)
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        assertEquals("the report was POSTed after the failed mint", 2, server.requestCount)
         assertEquals(1, outbox.count())
         assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
+    }
+
+    /**
+     * A network error on the attachment while the API itself answers (R2 unreachable, a blocked
+     * host). It's a real attempt — the report POST proved the device is online — so it counts.
+     */
+    @Test
+    fun anUnreachableUploadHostKeepsTheBlobAndCountsAnAttempt() {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("{\"uploadUrl\":\"http://127.0.0.1:1/put/x\",\"key\":\"feedback/uploads/x\"}"), // nothing listens there
+        )
+        server.enqueue(ok("fb_1"))
+
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, listOf(screenshot(byteArrayOf(5, 5, 5)))))
+
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        assertEquals("mint + report; the PUT never reached a server", 2, server.requestCount)
+        assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
+        assertEquals(1, outbox.incompleteAttempts(report.reportId))
+    }
+
+    /**
+     * The upload "landed" but the backend didn't store the reference (its HEAD found nothing, or
+     * R2 refused the HEAD). The response's `attachments` count says so. The bytes are already
+     * gone — their receipt is the proof of upload — so the retry is a re-POST alone, which makes
+     * the backend verify the key again.
+     */
+    @Test
+    fun aReferenceTheServerDidNotStoreIsRePostedNotReUploaded() {
+        route(report = { n -> ok("fb_1", stored = if (n == 1) 0 else 1) })
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, listOf(screenshot())))
+
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
+
+        assertEquals(
+            "no second mint, no second PUT",
+            listOf("/api/v1/feedback/upload-url", "/put/k1", "/api/v1/feedback/report", "/api/v1/feedback/report"),
+            recorded().map { it.path },
+        )
+        assertEquals(0, outbox.count())
+    }
+
+    /**
+     * Giving up needs BOTH 5 attempts that reached the backend AND a report at least 7 days old.
+     * Then it is loud: one warning per missing attachment (debug logging is off here), the entry
+     * goes, and the outcome is a failure that still carries the report's id on the backend.
+     */
+    @Test
+    fun anOldReportGivesUpOnTheFifthAttemptAndSaysSo() {
+        route(put = { MockResponse().setResponseCode(403) }, report = { ok("fb_1", stored = 0) })
+        val outbox = outbox()
+        val report = report(time = daysAgo(8))
+        assertTrue(outbox.enqueue(report, listOf(screenshot())))
+
+        repeat(4) { attempt ->
+            assertEquals("attempt ${attempt + 1}", OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        }
+        assertTrue("nothing given up yet", warnings().isEmpty())
+
+        val outcome = deliver(outbox, report.reportId) as OutboxDelivery.Outcome.Rejected
+        assertEquals("fb_1", outcome.feedbackId)
+        val error = outcome.error as CatchDevAttachmentsNotDelivered
+        assertEquals(report.reportId, error.reportId)
+        assertEquals(1, error.missingCount)
+        assertEquals(403, (error.underlyingError as CatchDevError.Server).status)
+        assertEquals("the entry is gone", 0, outbox.count())
+
+        val warned = warnings()
+        assertEquals("one line per missing attachment", 1, warned.size)
+        assertTrue(warned.single().contains("gave up on screenshot attachment 0 of report ${report.reportId} after 5 attempts"))
+        assertEquals("five attempts, five POSTs", 5, recorded().count { it.path == "/api/v1/feedback/report" })
+    }
+
+    /** A young report keeps retrying past 5 attempts: a burst of foregrounds can't use up a week. */
+    @Test
+    fun aYoungReportIsNotGivenUpEvenAfterManyAttempts() {
+        route(put = { MockResponse().setResponseCode(403) })
+        val outbox = outbox()
+        val report = report() // sent just now
+        assertTrue(outbox.enqueue(report, listOf(screenshot(byteArrayOf(5, 5, 5)))))
+
+        repeat(7) {
+            assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        }
+        assertEquals(7, outbox.incompleteAttempts(report.reportId))
+        assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
+        assertTrue(warnings().isEmpty())
+    }
+
+    @Test
+    fun theGiveUpRuleNeedsBothTheAttemptsAndTheAge() {
+        val now = System.currentTimeMillis()
+        val weekOld = Timestamps.format(now - 7 * DAY_MS)
+        val sixDaysOld = Timestamps.format(now - 6 * DAY_MS)
+        assertFalse("4 attempts, however old", OutboxDelivery.shouldGiveUp(4, Timestamps.format(now - 90 * DAY_MS), now))
+        assertFalse("5 attempts, but only 6 days old", OutboxDelivery.shouldGiveUp(5, sixDaysOld, now))
+        assertTrue("5 attempts and exactly 7 days", OutboxDelivery.shouldGiveUp(5, weekOld, now))
+        assertTrue("a time that doesn't parse can't prove the report is young", OutboxDelivery.shouldGiveUp(5, "yesterday", now))
+    }
+
+    /**
+     * The flush stops when the backend is unreachable, but NOT at an entry whose attachments are
+     * pending — the backend answered, and one stuck upload must not strand every newer report.
+     */
+    @Test
+    fun theFlushMovesPastAnEntryWhoseAttachmentsArePending() {
+        route(put = { MockResponse().setResponseCode(403) }, report = { n -> ok("fb_$n", stored = 0) })
+        val outbox = outbox()
+        val stuck = report("stuck", time = "2026-01-01T00:00:01.000Z")
+        val plain = report("plain", time = "2026-01-01T00:00:02.000Z")
+        assertTrue(outbox.enqueue(stuck, listOf(screenshot())))
+        assertTrue(outbox.enqueue(plain, emptyList()))
+
+        val outcomes = mutableListOf<OutboxDelivery.Outcome>()
+        delivery(outbox).flush(config()) { outcomes += it }
+
+        assertEquals(
+            listOf(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), OutboxDelivery.Outcome.Delivered("fb_2")),
+            outcomes,
+        )
+        assertEquals("only the stuck entry is left", listOf(stuck.reportId), outbox.pending().map { it.reportId })
     }
 
     /** A bad API key is a verdict on the REPORT — the mint's 401 doesn't delete anything; the POST's does. */
     @Test
     fun badApiKeyDeletesTheEntryOnTheReportPostNotOnTheAttachmentHop() {
-        server.enqueue(MockResponse().setResponseCode(401)) // mint: rejected → drop that blob...
+        server.enqueue(MockResponse().setResponseCode(401)) // mint: refused → the blob stays pending...
         server.enqueue(MockResponse().setResponseCode(401)) // report POST: the actual verdict
 
         val outbox = outbox()
@@ -323,6 +508,7 @@ class FeedbackOutboxTest {
         assertEquals(1, outbox.count())
         assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
         assertFalse(reportJson(report.reportId).has("attachments"))
+        assertEquals("time offline never uses up the attempt limit", 0, outbox.incompleteAttempts(report.reportId))
     }
 
     @Test
@@ -555,6 +741,21 @@ class FeedbackOutboxTest {
         assertFalse("the oldest is evicted", entryDir(ids.first()).exists())
     }
 
+    /** The caps evicting an entry is never silent — the user's report (or its attachments) is lost. */
+    @Test
+    fun anEvictionIsLoggedEvenWithDebugLoggingOff() {
+        val outbox = outbox(maxEntries = 1)
+        val oldest = report("1", time = "2026-01-01T00:00:01.000Z")
+        outbox.enqueue(oldest, listOf(screenshot()))
+        outbox.enqueue(report("2", time = "2026-01-01T00:00:02.000Z"), emptyList())
+
+        assertFalse(entryDir(oldest.reportId).exists())
+        assertEquals(
+            listOf("outbox full: dropped report ${oldest.reportId} before it could be delivered"),
+            warnings(),
+        )
+    }
+
     /** An entry a worker is mid-delivery on must survive a later enqueue's eviction sweep. */
     @Test
     fun anEntryBeingDeliveredIsNeverEvictedByTheCaps() {
@@ -726,8 +927,8 @@ class FeedbackOutboxTest {
      * The outbox used to answer it by deleting the blob and POSTing the report without it; the
      * 2xx ack then deleted the entry and the user's evidence was gone for good, while the host was
      * told the report had been delivered successfully. Missing bytes may only be treated as
-     * "already uploaded" when the outbox can PROVE it with a receipt. Without one: stay queued,
-     * keep everything, retry.
+     * "already uploaded" when the outbox can PROVE it with a receipt. Without one it is a failed
+     * blob like any other: the report text goes out, but the entry stays until the bytes land.
      */
     @Test
     fun aBlobWhoseBytesCannotBeReadIsRetriedNotDestroyed() {
@@ -739,9 +940,10 @@ class FeedbackOutboxTest {
         // A JVM running as root ignores the permission bit — then there is nothing to test here.
         assumeFalse("could not make the blob unreadable", bytes.canRead())
 
-        assertEquals("unreadable ≠ uploaded: keep everything and retry", OutboxDelivery.Outcome.Queued, deliver(outbox, report.reportId))
-        assertEquals("the report must NOT be POSTed without its evidence", 0, server.requestCount)
-        assertEquals(1, outbox.count())
+        server.enqueue(ok("fb_1"))
+        assertEquals("unreadable ≠ uploaded", OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        assertEquals("only the report POST went out", "/api/v1/feedback/report", server.takeRequest().path)
+        assertEquals("and the entry is NOT deleted on its ack", 1, outbox.count())
         assertTrue("the bytes are still there, waiting for a retry", bytes.exists())
         assertNull("and nothing was recorded as uploaded", outbox.uploadedAttachment(report.reportId, 0))
 
@@ -749,7 +951,7 @@ class FeedbackOutboxTest {
         bytes.setReadable(true)
         server.enqueue(mint("abc"))
         server.enqueue(MockResponse().setResponseCode(200))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_1\"}"))
+        server.enqueue(ok("fb_1", stored = 1))
 
         assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
         repeat(2) { server.takeRequest() }
@@ -869,6 +1071,10 @@ class FeedbackOutboxTest {
 
         assertEquals(0, outbox.count())
         assertFalse(entryDir(report.reportId).exists())
+    }
+
+    private companion object {
+        const val DAY_MS = 24L * 60 * 60 * 1000
     }
 
     private fun assertArrayEqualsBytes(expected: ByteArray, actual: ByteArray) {

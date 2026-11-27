@@ -120,10 +120,22 @@ client-generated idempotency key, so a retry can't create a duplicate.
 
 The queue is capped at 50 reports / 50 MB, evicting the oldest first — except that a lone
 report is never evicted for being over the byte budget (one big recording is kept, not lost).
-A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped; an
-individual *attachment* the backend refuses is dropped on its own, and the report is still
-delivered without it. `OnFeedbackSentListener` fires only on **actual delivery**, not when a
-report is queued.
+A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped.
+
+Attachments are retried, never silently dropped. If an attachment fails to upload, the report
+still goes out, so its text reaches your dashboard right away. The SDK keeps the attachment and
+retries it on the same triggers, re-sending the report under the same idempotency key. It gives
+up only after 5 attempts that reached the backend **and** once the report is at least 7 days
+old, and it logs a warning (tag `CatchDev`) for each attachment it gives up on.
+
+`OnFeedbackSentListener` fires once per report, with its final outcome — never while the report
+is queued or its attachments are still uploading:
+
+| Callback | Meaning |
+|---|---|
+| `onResult(true, id, null)` | The report and every attachment were delivered. |
+| `onResult(false, id, error)` with a `CatchDevAttachmentsNotDelivered` | The report was delivered, but the SDK gave up on `missingCount` of its attachments. |
+| `onResult(false, null, error)` | The report was rejected (`CatchDevError.Server`) or could not be sent. |
 
 ## Permissions
 

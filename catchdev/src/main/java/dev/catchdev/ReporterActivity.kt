@@ -833,6 +833,9 @@ class ReporterActivity : Activity() {
                     when (outcome) {
                         is OutboxDelivery.Outcome.Delivered ->
                             showSuccess(outcome.feedbackId.ifEmpty { reportId })
+                        // The report landed; the outbox keeps retrying its attachments.
+                        is OutboxDelivery.Outcome.AttachmentsPending ->
+                            showSuccess(outcome.feedbackId.ifEmpty { reportId })
                         OutboxDelivery.Outcome.Queued -> showQueued()
                         is OutboxDelivery.Outcome.Rejected -> {
                             setLoading(false)
@@ -1004,6 +1007,16 @@ class ReporterActivity : Activity() {
 
     private fun presentError(error: Throwable) {
         if (isFinishing || isDestroyed) return
+        // Only without a durable outbox: the report landed but its attachments didn't, and
+        // there is nothing on disk to retry from. Send again re-sends under the same report id.
+        if (error is CatchDevAttachmentsNotDelivered) {
+            AlertDialog.Builder(this)
+                .setTitle("Couldn’t upload attachments")
+                .setMessage("Your report was sent, but its attachments weren’t. Tap Send to try again.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
         val message = when {
             error is CatchDevError.Transport -> "Couldn’t reach the server. Check your connection and try again."
             error is CatchDevError.Server && (error.status == 401 || error.status == 403) ->

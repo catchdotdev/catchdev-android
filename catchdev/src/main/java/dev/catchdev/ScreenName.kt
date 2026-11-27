@@ -20,9 +20,22 @@ internal object ScreenName {
 
 /** Single source of truth for the ISO-8601 timestamps used across the SDK. */
 internal object Timestamps {
-    fun now(): String {
-        val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        formatter.timeZone = TimeZone.getTimeZone("UTC")
-        return formatter.format(Date())
-    }
+    fun now(): String = format(System.currentTimeMillis())
+
+    fun format(epochMillis: Long): String = formatter().format(Date(epochMillis))
+
+    /** Epoch millis of a timestamp in this format, or null if it isn't one. */
+    fun parse(iso: String): Long? =
+        try {
+            formatter().parse(iso)?.time
+        } catch (e: Exception) {
+            null
+        }
+
+    // SimpleDateFormat is not thread-safe, so every call gets its own.
+    private fun formatter() =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+            isLenient = false
+        }
 }
