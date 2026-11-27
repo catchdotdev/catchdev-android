@@ -52,7 +52,7 @@ android {
 }
 
 dependencies {
-    implementation(libs.androidx.core.ktx)
+    // No runtime dependencies beyond the Kotlin stdlib: everything ships on the platform APIs.
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
