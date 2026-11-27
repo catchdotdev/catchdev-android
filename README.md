@@ -17,14 +17,8 @@ looking at → they annotate it and add a note → it lands in your catch.dev da
 
 ## Installation
 
-> **Early access**: the SDK is not on a public Maven repository yet. It publishes to
-> **Maven Central** at public launch — until then, email
-> [support@catch.dev](mailto:support@catch.dev) for early access.
-
-### Maven Central (at public launch)
-
-Android projects include `mavenCentral()` in their repositories by default, so the
-dependency is the only line to add:
+The SDK is on **Maven Central**. Android projects include `mavenCentral()` in their
+repositories by default, so the dependency is the only line to add:
 
 ```kotlin
 // app/build.gradle.kts
