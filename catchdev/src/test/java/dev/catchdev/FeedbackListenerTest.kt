@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -19,6 +20,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -183,6 +185,10 @@ class FeedbackListenerTest {
         idle()
         assertEquals(0, delivered.size)
 
+        // The failed attempt was two minutes ago, so the first backoff step (60 s) has passed.
+        val reportId = outbox().pending().single().reportId
+        File(FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext()), "$reportId/attempts")
+            .setLastModified(System.currentTimeMillis() - 2 * 60_000)
         CatchDev.flushOutbox()
 
         awaitListener(1)
@@ -203,7 +209,7 @@ class FeedbackListenerTest {
         val old = FeedbackReport("Old report").apply { time = Timestamps.format(System.currentTimeMillis() - 8 * DAY_MS) }
         val box = outbox()
         assertTrue(box.enqueue(old, listOf(screenshot())))
-        repeat(4) { box.recordIncompleteAttempt(old.reportId) }
+        repeat(4) { box.recordIncompleteAttempt(old.reportId, "fb_1", at = System.currentTimeMillis() - DAY_MS) }
 
         CatchDev.flushOutbox()
 
@@ -244,6 +250,67 @@ class FeedbackListenerTest {
         assertEquals("fb_1", feedbackId)
         assertTrue(error is CatchDevAttachmentsNotDelivered)
         assertTrue("the report itself was still POSTed", server.requestCount >= 3)
+    }
+
+    // MARK: - Evicted by the outbox caps
+
+    @Test
+    fun anEvictedReportsOutcomeSaysWhatWasLost() {
+        val never = CatchDev.outcomeForEviction(FeedbackOutbox.EvictedReport("r1", feedbackId = null, attempts = 0, missingAttachments = 2))
+        assertNull("never delivered: there is no backend id", never.feedbackId)
+        assertEquals("r1", (never.error as CatchDevOutboxFull).reportId)
+
+        val acked = CatchDev.outcomeForEviction(FeedbackOutbox.EvictedReport("r2", "fb_2", attempts = 3, missingAttachments = 2))
+        assertEquals("fb_2", acked.feedbackId)
+        val lost = acked.error as CatchDevAttachmentsNotDelivered
+        assertEquals("r2", lost.reportId)
+        assertEquals(2, lost.missingCount)
+        assertEquals("r2", (lost.underlyingError as CatchDevOutboxFull).reportId)
+
+        // Acked with every byte uploaded is only still queued because the backend didn't store a
+        // reference — that's at least one missing. No stored backend id falls back to the reportId.
+        val shortfall = CatchDev.outcomeForEviction(FeedbackOutbox.EvictedReport("r3", null, attempts = 1, missingAttachments = 0))
+        assertEquals("r3", shortfall.feedbackId)
+        assertEquals(1, (shortfall.error as CatchDevAttachmentsNotDelivered).missingCount)
+    }
+
+    /** An offline user files report after report; once the outbox is full, the oldest is lost — and the host hears so. */
+    @Test
+    fun fillingTheOutboxOfflineTellsTheHostTheOldestReportWasLost() {
+        server.shutdown() // offline: everything queues
+        submit("report 0")
+        val oldest = outbox().pending().single().reportId
+        Thread.sleep(5) // keep its timestamp strictly the oldest
+
+        repeat(FeedbackOutbox.MAX_ENTRIES) { submit("report ${it + 1}") } // one more than fits
+
+        awaitListener(1)
+        val (success, feedbackId, error) = delivered.single()
+        assertFalse(success)
+        assertNull(feedbackId)
+        assertEquals(oldest, (error as CatchDevOutboxFull).reportId)
+        assertEquals(FeedbackOutbox.MAX_ENTRIES, outbox().count())
+    }
+
+    /** A report whose text landed but whose screenshot is still pending: evicting it loses the screenshot. */
+    @Test
+    fun evictingAReportWhoseTextLandedTellsTheHostItsAttachmentsWereLost() {
+        route(putStatus = { 403 }, stored = { 0 })
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), submit("With a screenshot", listOf(screenshot())))
+        val oldest = outbox().pending().single().reportId
+        Thread.sleep(5)
+        server.shutdown()
+
+        repeat(FeedbackOutbox.MAX_ENTRIES) { submit("offline ${it + 1}") }
+
+        awaitListener(1)
+        val (success, feedbackId, error) = delivered.single()
+        assertFalse(success)
+        assertEquals("the report itself is on the backend", "fb_1", feedbackId)
+        error as CatchDevAttachmentsNotDelivered
+        assertEquals(oldest, error.reportId)
+        assertEquals(1, error.missingCount)
+        assertEquals(oldest, (error.underlyingError as CatchDevOutboxFull).reportId)
     }
 
     // MARK: - Helpers

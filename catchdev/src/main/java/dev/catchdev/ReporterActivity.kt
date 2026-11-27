@@ -105,6 +105,10 @@ class ReporterActivity : Activity() {
     private lateinit var areaButton: Button
     private lateinit var attachmentsRow: LinearLayout
     private lateinit var attachmentsScroll: HorizontalScrollView
+    private lateinit var screenshotTool: View
+    private lateinit var recordTool: View
+    private lateinit var attachTool: View
+    private lateinit var attachmentLimitHint: TextView
     private lateinit var contactField: EditText
     private lateinit var tabFeedback: Labelled
     private lateinit var tabBug: Labelled
@@ -336,11 +340,10 @@ class ReporterActivity : Activity() {
         attachmentsScroll.addView(attachmentsRow)
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val cards = listOf(
-            toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() },
-            toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() },
-            toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() },
-        )
+        screenshotTool = toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() }
+        recordTool = toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() }
+        attachTool = toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() }
+        val cards = listOf(screenshotTool, recordTool, attachTool)
         // Equal-width cards, gap only BETWEEN them — so the row's outer edges line up with the
         // description/area fields above (a per-card side margin insets the outer cards, and the
         // row stops aligning with everything else in the sheet).
@@ -348,9 +351,21 @@ class ReporterActivity : Activity() {
             tools.addView(card, LinearLayout.LayoutParams(0, dp(60), 1f).apply { if (i > 0) marginStart = dp(10) })
         }
 
+        // Shown once the report holds AttachmentCap.MAX attachments and the tools that add more
+        // are disabled (see applyAttachmentLimit).
+        attachmentLimitHint = TextView(this).apply {
+            text = AttachmentCap.LIMIT_HINT
+            setTextColor(theme.textMuted)
+            textSize = 12.5f
+            visibility = View.GONE
+            tag = "catchdev.reporter.attachments.limit"
+            setPadding(0, dp(8), 0, 0)
+        }
+
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(attachmentsScroll)
         col.addView(tools.also { it.setPadding(0, dp(8), 0, 0) })
+        col.addView(attachmentLimitHint)
         return section("Add more", col, optional = true)
     }
 
@@ -551,6 +566,26 @@ class ReporterActivity : Activity() {
         // A file being streamed off a cloud provider can take a minute. Say so, rather than
         // leaving the strip looking as if the tap did nothing.
         repeat(pendingFileReads) { index -> attachmentsRow.addView(loadingCard(index)) }
+        applyAttachmentLimit()
+    }
+
+    /** Files still being read count too: each one becomes an attachment when it lands. */
+    private fun attachmentCount() = attachments.size + pendingFileReads
+
+    private fun attachmentsFull() = attachmentCount() >= AttachmentCap.MAX
+
+    /** At the backend's limit, disable the tools that would add another attachment, and say why. */
+    private fun applyAttachmentLimit() {
+        val tools = AttachmentCap.tools(attachmentCount(), attachments.any { it.kind == AttachmentKind.SCREENSHOT })
+        setToolEnabled(screenshotTool, tools.screenshot)
+        setToolEnabled(recordTool, tools.record)
+        setToolEnabled(attachTool, tools.attach)
+        attachmentLimitHint.visibility = if (tools.limitReached) View.VISIBLE else View.GONE
+    }
+
+    private fun setToolEnabled(tool: View, enabled: Boolean) {
+        tool.isEnabled = enabled
+        tool.alpha = if (enabled) 1f else 0.4f
     }
 
     /** Placeholder for an attachment whose bytes are still being read (see [pendingFileReads]). */
@@ -692,6 +727,7 @@ class ReporterActivity : Activity() {
     }
 
     private fun pickFile() {
+        if (attachmentsFull()) return
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
@@ -700,7 +736,7 @@ class ReporterActivity : Activity() {
     }
 
     private fun startRecording() {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || attachmentsFull()) return
         // Android screen recording requires the MediaProjection permission + a foreground
         // service; that flow is delivered separately. Surface a clear message for now.
         AlertDialog.Builder(this)
@@ -728,6 +764,9 @@ class ReporterActivity : Activity() {
                             target.thumbnail = flattened
                             target.annotated = true
                         }
+                        // The tool is disabled at the limit when it would add, so this can only
+                        // happen if the count changed under it; never exceed the cap.
+                        attachments.size >= AttachmentCap.MAX -> toast(AttachmentCap.LIMIT_HINT)
                         // The screenshot had been REMOVED before the Screenshot tool was tapped, so
                         // there is nothing to mutate. Re-add it (the iOS twin re-seeds the same
                         // way): Done must never discard the markup the user just drew.
@@ -781,6 +820,7 @@ class ReporterActivity : Activity() {
                             size != null && size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
                             bytes == null -> toast("Couldn’t read that file.")
                             bytes.size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
+                            attachments.size >= AttachmentCap.MAX -> toast(AttachmentCap.LIMIT_HINT)
                             else -> attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
                         }
                         refreshAttachments()

@@ -61,20 +61,27 @@ class FeedbackOutboxTest {
 
     private fun config() = Configuration("k", server.url("/").toString().trimEnd('/'))
 
-    private fun outbox(maxEntries: Int = 50, maxBytes: Long = 50L * 1024 * 1024) =
-        FeedbackOutbox(root, maxEntries, maxBytes)
+    private fun outbox(
+        maxEntries: Int = 50,
+        maxBytes: Long = 50L * 1024 * 1024,
+        onEvicted: (FeedbackOutbox.EvictedReport) -> Unit = {},
+    ) = FeedbackOutbox(root, maxEntries, maxBytes, onEvicted)
 
-    private fun delivery(outbox: FeedbackOutbox) =
-        OutboxDelivery(outbox, FeedbackClient(boundaryProvider = { "B" }), AttachmentUploader())
+    private fun delivery(outbox: FeedbackOutbox, clock: () -> Long = System::currentTimeMillis) =
+        OutboxDelivery(outbox, FeedbackClient(boundaryProvider = { "B" }), AttachmentUploader(), clock)
 
     /**
      * Deliver one entry exactly the way `CatchDev.submit` does: own it, deliver it **by id** (the
      * worker re-reads it from disk — it is never handed an in-memory copy), release it.
      */
-    private fun deliver(outbox: FeedbackOutbox, reportId: String): OutboxDelivery.Outcome {
+    private fun deliver(
+        outbox: FeedbackOutbox,
+        reportId: String,
+        clock: () -> Long = System::currentTimeMillis,
+    ): OutboxDelivery.Outcome {
         outbox.hold(reportId)
         return try {
-            delivery(outbox).deliverHeld(reportId, config())
+            delivery(outbox, clock).deliverHeld(reportId, config())
         } finally {
             outbox.release(reportId)
         }
@@ -199,6 +206,59 @@ class FeedbackOutboxTest {
         assertFalse(entryDir(report.reportId).exists())
     }
 
+    // MARK: - 3b. At most 10 attachments
+
+    private fun file(n: Int) = PendingBlob(AttachmentKind.FILE, "text/plain", "f$n.txt", annotated = false, data = byteArrayOf(n.toByte()))
+
+    /**
+     * The backend keeps only the first 10 attachment references, the screenshot among them.
+     * Whatever path hands the outbox more, the entry keeps 10, screenshot first; each extra is
+     * dropped with a warning, and the delivery completes without waiting for them.
+     */
+    @Test
+    fun anEntryNeverHoldsMoreThanTenAttachmentsAndDeliveryDoesNotWaitForTheRest() {
+        route(report = { ok("fb_1", stored = 10) })
+        val outbox = outbox()
+        val report = report()
+        val shot = screenshot()
+
+        assertTrue(outbox.enqueue(report, (1..11).map { file(it) } + shot))
+
+        val entry = outbox.entry(report.reportId)!!
+        assertEquals(10, entry.blobs.size)
+        assertEquals("the screenshot is kept, and kept first", AttachmentKind.SCREENSHOT, entry.blobs.first().kind)
+        assertEquals("one warning per dropped attachment", 2, warnings().count { it.contains("has more than 10 attachments: dropped a file attachment") })
+
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
+        val requests = recorded()
+        assertEquals(10, requests.count { it.path == "/api/v1/feedback/upload-url" })
+        val listed = Regex("feedback/uploads/k\\d+").findAll(unescaped(requests.last().body.readUtf8())).count()
+        assertEquals("the report lists exactly 10 references", 10, listed)
+        assertEquals(0, outbox.count())
+    }
+
+    /** An entry restored from disk with more than 10 (written before the cap) is trimmed on read. */
+    @Test
+    fun aRestoredEntryWithMoreThanTenAttachmentsIsTrimmedWhenReadBack() {
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, listOf(screenshot()) + (1..9).map { file(it) }))
+        val blobs = File(entryDir(report.reportId), "blobs")
+        for (index in 10..11) { // as an older SDK would have left them
+            File(blobs, "9.bin").copyTo(File(blobs, "$index.bin"))
+            File(blobs, "9.json").copyTo(File(blobs, "$index.json"))
+        }
+        assertTrue(warnings().isEmpty())
+
+        val entry = outbox.entry(report.reportId)!!
+
+        assertEquals((0..9).toList(), entry.blobs.map { it.index })
+        assertFalse("the extras are gone from disk", File(blobs, "10.json").exists() || File(blobs, "11.bin").exists())
+        assertEquals(2, warnings().size)
+        assertEquals("and stay gone: no warning the second time", 10, outbox.entry(report.reportId)!!.blobs.size)
+        assertEquals(2, warnings().size)
+    }
+
     // MARK: - 4. Permanent rejection
 
     @Test
@@ -281,9 +341,11 @@ class FeedbackOutboxTest {
         val report = report()
         assertTrue(outbox.enqueue(report, listOf(screenshot())))
 
-        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId))
+        val failedAt = System.currentTimeMillis()
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId) { failedAt })
         val outcomes = mutableListOf<OutboxDelivery.Outcome>()
-        delivery(outbox).flush(config()) { outcomes += it }
+        // The next flush past the first backoff step (60 s).
+        delivery(outbox) { failedAt + 61_000 }.flush(config()) { outcomes += it }
 
         assertEquals(listOf(OutboxDelivery.Outcome.Delivered("fb_1")), outcomes)
         val requests = recorded()
@@ -405,6 +467,72 @@ class FeedbackOutboxTest {
         assertEquals(7, outbox.incompleteAttempts(report.reportId))
         assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
         assertTrue(warnings().isEmpty())
+    }
+
+    // MARK: - 4c. Backoff between attachment retries
+
+    @Test
+    fun theRetryBackoffDoublesFromAMinuteUpToSixHours() {
+        assertEquals(60_000L, OutboxDelivery.retryDelayMs(1))
+        assertEquals(120_000L, OutboxDelivery.retryDelayMs(2))
+        assertEquals(240_000L, OutboxDelivery.retryDelayMs(3))
+        assertEquals("4 h 16 min", 60_000L * 256, OutboxDelivery.retryDelayMs(9))
+        assertEquals("60 s × 2^9 would pass 6 h", 6 * 3_600_000L, OutboxDelivery.retryDelayMs(10))
+        assertEquals(6 * 3_600_000L, OutboxDelivery.retryDelayMs(1_000))
+    }
+
+    /**
+     * After a counted attempt, flushes leave the entry alone until the backoff has passed —
+     * measured from the attempts file's mtime, so a relaunch waits just the same — and then retry.
+     */
+    @Test
+    fun aFlushLeavesAnEntryAloneUntilItsBackoffHasPassed() {
+        route(put = { MockResponse().setResponseCode(403) })
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, listOf(screenshot())))
+        val t0 = System.currentTimeMillis()
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, report.reportId) { t0 })
+        val afterFirstAttempt = recorded().size
+
+        fun flushAt(time: Long, box: FeedbackOutbox = outbox): List<OutboxDelivery.Outcome> {
+            val outcomes = mutableListOf<OutboxDelivery.Outcome>()
+            delivery(box) { time }.flush(config()) { outcomes += it }
+            return outcomes
+        }
+
+        assertTrue("30 s after the attempt: still waiting", flushAt(t0 + 30_000).isEmpty())
+        assertTrue("a relaunched outbox reads the same wait from disk", flushAt(t0 + 59_000, FeedbackOutbox(root)).isEmpty())
+        assertEquals("waiting entries aren't even touched", 0, recorded().size)
+        assertEquals(3, afterFirstAttempt)
+
+        assertEquals("61 s: retried", listOf(OutboxDelivery.Outcome.AttachmentsPending("fb_1")), flushAt(t0 + 61_000))
+        assertEquals(2, outbox.incompleteAttempts(report.reportId))
+        assertTrue("the second wait is 2 min", flushAt(t0 + 61_000 + 119_000).isEmpty())
+        assertEquals(listOf(OutboxDelivery.Outcome.AttachmentsPending("fb_1")), flushAt(t0 + 61_000 + 121_000))
+    }
+
+    /** A waiting entry is skipped, not a reason to stop: the reports behind it still go out. */
+    @Test
+    fun anEntryWaitingOutItsBackoffDoesNotBlockTheOthers() {
+        route(put = { MockResponse().setResponseCode(403) }, report = { n -> ok("fb_$n") })
+        val outbox = outbox()
+        val waiting = report("waiting", time = "2026-01-01T00:00:01.000Z")
+        val fresh = report("fresh", time = "2026-01-01T00:00:02.000Z")
+        assertTrue(outbox.enqueue(waiting, listOf(screenshot())))
+        assertTrue(outbox.enqueue(fresh, emptyList()))
+        val t0 = System.currentTimeMillis()
+        assertEquals(OutboxDelivery.Outcome.AttachmentsPending("fb_1"), deliver(outbox, waiting.reportId) { t0 })
+        recorded() // drain the first attempt's requests
+
+        val outcomes = mutableListOf<OutboxDelivery.Outcome>()
+        delivery(outbox) { t0 + 10_000 }.flush(config()) { outcomes += it }
+
+        assertEquals(listOf(OutboxDelivery.Outcome.Delivered("fb_2")), outcomes)
+        val requests = recorded()
+        assertEquals("only the fresh report was sent", listOf("/api/v1/feedback/report"), requests.map { it.path })
+        assertTrue(unescaped(requests.single().body.readUtf8()).contains("name=\"message\"\r\n\r\nfresh"))
+        assertEquals(listOf(waiting.reportId), outbox.pending().map { it.reportId })
     }
 
     @Test
@@ -752,6 +880,39 @@ class FeedbackOutboxTest {
         assertFalse(entryDir(oldest.reportId).exists())
         assertEquals(
             listOf("outbox full: dropped report ${oldest.reportId} before it could be delivered"),
+            warnings(),
+        )
+    }
+
+    /** An evicted report that never reached the backend is reported as lost, text and all. */
+    @Test
+    fun anEvictedReportThatNeverReachedTheBackendIsReportedWhollyLost() {
+        val evicted = mutableListOf<FeedbackOutbox.EvictedReport>()
+        val outbox = outbox(maxEntries = 1) { evicted += it }
+        val oldest = report("1", time = "2026-01-01T00:00:01.000Z")
+        assertTrue(outbox.enqueue(oldest, listOf(screenshot())))
+        assertTrue(outbox.enqueue(report("2", time = "2026-01-01T00:00:02.000Z"), emptyList()))
+
+        assertEquals(
+            listOf(FeedbackOutbox.EvictedReport(oldest.reportId, feedbackId = null, attempts = 0, missingAttachments = 1)),
+            evicted,
+        )
+    }
+
+    /** One whose text was acked carries the backend's id and how many attachments never landed. */
+    @Test
+    fun anEvictedReportWhoseTextLandedIsReportedWithItsBackendId() {
+        val evicted = mutableListOf<FeedbackOutbox.EvictedReport>()
+        val outbox = outbox(maxEntries = 1) { evicted += it }
+        val acked = report("1", time = "2026-01-01T00:00:01.000Z")
+        assertTrue(outbox.enqueue(acked, listOf(screenshot())))
+        outbox.recordIncompleteAttempt(acked.reportId, "fb_acked", at = System.currentTimeMillis())
+        assertTrue(outbox.enqueue(report("2", time = "2026-01-01T00:00:02.000Z"), emptyList()))
+
+        assertEquals(listOf(FeedbackOutbox.EvictedReport(acked.reportId, "fb_acked", 1, 1)), evicted)
+        assertEquals(
+            "the eviction log line stays",
+            listOf("outbox full: gave up on the attachments of report ${acked.reportId} (the report itself was delivered)"),
             warnings(),
         )
     }

@@ -45,8 +45,14 @@ internal class PendingBlob(
  *   report.json          # the report AS SUBMITTED; written once, never rewritten
  *   blobs/<n>.bin        # pending attachment bytes, not yet uploaded (deleted once they land)
  *   blobs/<n>.json       # that blob's descriptor (kind, contentType, …) + its receipt, once uploaded
- *   attempts             # how many acked-but-incomplete deliveries this entry has had (absent = 0)
+ *   attempts             # how many acked-but-incomplete deliveries this entry has had (absent = 0);
+ *                        # its modification time is when the last one happened
+ *   feedback-id          # the backend's id for the report, once a POST has been acked
  * ```
+ *
+ * An entry never holds more than [AttachmentCap.MAX] attachments — the backend keeps only the
+ * first 10 references — so extras are dropped, screenshot first, both on [enqueue] and when a
+ * restored entry is read back.
  *
  * Plain `java.io` + `org.json`, no dependencies. Directory-injectable for tests. All public
  * methods are synchronized — the delivery worker and a fresh submit can touch it concurrently —
@@ -63,7 +69,23 @@ internal class FeedbackOutbox(
     private val root: File,
     maxEntries: Int = MAX_ENTRIES,
     maxBytes: Long = MAX_BYTES,
+    /**
+     * Told about every entry the caps evict, after the outbox lock is released, so the host can
+     * hear that report's final outcome. Never let it throw (it is guarded anyway).
+     */
+    private val onEvicted: (EvictedReport) -> Unit = {},
 ) {
+    /** What the caps destroyed: enough for the listener to report it truthfully. */
+    internal data class EvictedReport(
+        val reportId: String,
+        /** The backend's id, if a POST for this report was ever acked. */
+        val feedbackId: String?,
+        /** Acked-but-incomplete attempts; 0 means the report never reached the backend. */
+        val attempts: Int,
+        /** Attachments whose bytes never uploaded. */
+        val missingAttachments: Int,
+    )
+
     private val maxEntries: Int = maxEntries.coerceAtLeast(1)
     private val maxBytes: Long = maxBytes.coerceAtLeast(1)
 
@@ -128,27 +150,45 @@ internal class FeedbackOutbox(
      *
      * Blocking disk IO: call off the main thread.
      */
-    fun enqueue(report: FeedbackReport, blobs: List<PendingBlob>): Boolean = synchronized(lock) {
-        val directory = File(root, report.reportId)
-        try {
-            val blobsDir = File(directory, BLOBS)
-            if (!blobsDir.mkdirs() && !blobsDir.isDirectory) return false
-            blobs.forEachIndexed { index, blob ->
-                File(blobsDir, "$index.bin").writeBytes(blob.data)
-                writeAtomically(File(blobsDir, "$index.json"), descriptorJson(index, blob))
+    fun enqueue(report: FeedbackReport, blobs: List<PendingBlob>): Boolean {
+        val evicted = mutableListOf<EvictedReport>()
+        val persisted = synchronized(lock) {
+            val directory = File(root, report.reportId)
+            try {
+                val blobsDir = File(directory, BLOBS)
+                if (!blobsDir.mkdirs() && !blobsDir.isDirectory) return false
+                val kept = capped(report, blobs)
+                kept.forEachIndexed { index, blob ->
+                    File(blobsDir, "$index.bin").writeBytes(blob.data)
+                    writeAtomically(File(blobsDir, "$index.json"), descriptorJson(index, blob))
+                }
+                // report.json is written LAST: an entry only counts once it exists, so a crash
+                // mid-write leaves a partial folder that headers() skips (and reaps).
+                writeAtomically(File(directory, REPORT), report.toJson().toString())
+                enforceCapacity(keep = report.reportId, evicted = evicted)
+                true
+            } catch (e: Throwable) {
+                // A half-written entry has no readable report.json, so nothing can see it — and
+                // the blob bytes already written would sit on disk forever, counted by no cap.
+                // Take the folder with us and let the caller fall back to an in-memory send.
+                runCatching { directory.deleteRecursively() }
+                false
             }
-            // report.json is written LAST: an entry only counts once it exists, so a crash
-            // mid-write leaves a partial folder that headers() skips (and reaps).
-            writeAtomically(File(directory, REPORT), report.toJson().toString())
-            enforceCapacity(keep = report.reportId)
-            true
-        } catch (e: Throwable) {
-            // A half-written entry has no readable report.json, so nothing can see it — and the
-            // blob bytes already written would sit on disk forever, counted by no cap. Take the
-            // folder with us and let the caller fall back to an in-memory send.
-            runCatching { directory.deleteRecursively() }
-            false
         }
+        // Outside the lock: the hook reaches the host's listener.
+        for (victim in evicted) runCatching { onEvicted(victim) }
+        return persisted
+    }
+
+    /** At most [AttachmentCap.MAX] attachments per report, screenshot first; a warning per drop. */
+    private fun capped(report: FeedbackReport, blobs: List<PendingBlob>): List<PendingBlob> {
+        val (kept, dropped) = AttachmentCap.split(blobs, AttachmentCap.MAX - report.attachments.size) {
+            it.kind == AttachmentKind.SCREENSHOT
+        }
+        for (blob in dropped) {
+            CatchDev.warn("report ${report.reportId} has more than ${AttachmentCap.MAX} attachments: dropped a ${blob.kind.wire} attachment")
+        }
+        return kept
     }
 
     /**
@@ -215,14 +255,29 @@ internal class FeedbackOutbox(
      * Never throws. If the count can't be written, this attempt's total is still returned; the
      * next attempt re-reads the old value, which can only postpone giving up, never lose data.
      */
-    fun recordIncompleteAttempt(reportId: String): Int = synchronized(lock) {
+    fun recordIncompleteAttempt(reportId: String, feedbackId: String?, at: Long): Int = synchronized(lock) {
         val next = attemptsLocked(reportId) + 1
-        runCatching { writeAtomically(File(File(root, reportId), ATTEMPTS), next.toString()) }
+        runCatching {
+            val file = File(File(root, reportId), ATTEMPTS)
+            writeAtomically(file, next.toString())
+            // The file's mtime IS the time of the last counted attempt — the backoff reads it,
+            // so it survives relaunches without a timestamp format of its own.
+            file.setLastModified(at)
+        }
+        if (feedbackId != null) {
+            runCatching { writeAtomically(File(File(root, reportId), FEEDBACK_ID), feedbackId) }
+        }
         next
     }
 
     /** The count [recordIncompleteAttempt] has reached for this entry; 0 for a fresh one. */
     fun incompleteAttempts(reportId: String): Int = synchronized(lock) { attemptsLocked(reportId) }
+
+    /** When the last counted attempt happened (epoch millis), or null if there was none. */
+    fun lastAttemptAt(reportId: String): Long? = synchronized(lock) {
+        val file = File(File(root, reportId), ATTEMPTS)
+        if (attemptsLocked(reportId) < 1 || !file.isFile) null else file.lastModified()
+    }
 
     /** Remove a delivered (or permanently rejected) entry. */
     fun remove(reportId: String) = synchronized(lock) {
@@ -288,6 +343,9 @@ internal class FeedbackOutbox(
     private fun attemptsLocked(reportId: String): Int =
         runCatching { File(File(root, reportId), ATTEMPTS).readText().trim().toInt() }.getOrDefault(0)
 
+    private fun feedbackIdLocked(reportId: String): String? =
+        runCatching { File(File(root, reportId), FEEDBACK_ID).readText().trim() }.getOrNull()?.ifEmpty { null }
+
     private fun descriptorJson(index: Int, blob: PendingBlob): String =
         Descriptor(index, blob.kind, blob.contentType, blob.filename, blob.annotated, attachment = null).toJson()
 
@@ -333,7 +391,17 @@ internal class FeedbackOutbox(
      */
     private fun loadLocked(folder: File): Entry? {
         val report = readReport(folder) ?: return null
-        val descriptors = descriptorsLocked(folder)
+        report.attachments = report.attachments.take(AttachmentCap.MAX)
+        // An entry written before the cap (or by any other path) can hold more than the backend
+        // keeps. Drop the extras for good, screenshot first, so nothing waits on them.
+        val (descriptors, dropped) = AttachmentCap.split(descriptorsLocked(folder), AttachmentCap.MAX - report.attachments.size) {
+            it.kind == AttachmentKind.SCREENSHOT
+        }
+        for (extra in dropped) {
+            runCatching { File(File(folder, BLOBS), "${extra.index}.bin").delete() }
+            runCatching { File(File(folder, BLOBS), "${extra.index}.json").delete() }
+            CatchDev.warn("report ${report.reportId} has more than ${AttachmentCap.MAX} attachments: dropped a ${extra.kind.wire} attachment")
+        }
         report.attachments = report.attachments + descriptors.mapNotNull { it.attachment }
         val pending = descriptors.mapNotNull { descriptor ->
             if (descriptor.attachment != null) return@mapNotNull null
@@ -405,15 +473,19 @@ internal class FeedbackOutbox(
      * the byte cap steps aside and only the count cap applies. Otherwise: evict oldest-first while
      * `count > maxEntries`, then while `totalBytes > maxBytes` and more than one entry remains.
      */
-    private fun enforceCapacity(keep: String?) {
+    private fun enforceCapacity(keep: String?, evicted: MutableList<EvictedReport>) {
         val headers = headersLocked().toMutableList() // oldest first; also reaps half-written entries
         fun isPinned(header: Header) = header.reportId == keep || header.reportId in held
         fun evict(index: Int) {
             val victim = headers.removeAt(index)
             // Never silent. An entry with recorded attempts has already had its report acked,
             // so only its unsent attachments are lost; any other entry loses the whole report.
-            val delivered = attemptsLocked(victim.reportId) > 0
-            runCatching { File(root, victim.reportId).deleteRecursively() }
+            val attempts = attemptsLocked(victim.reportId)
+            val delivered = attempts > 0
+            val folder = File(root, victim.reportId)
+            val missing = descriptorsLocked(folder).count { it.attachment == null && File(File(folder, BLOBS), "${it.index}.bin").isFile }
+            evicted += EvictedReport(victim.reportId, feedbackIdLocked(victim.reportId), attempts, missing)
+            runCatching { folder.deleteRecursively() }
             CatchDev.warn(
                 if (delivered) {
                     "outbox full: gave up on the attachments of report ${victim.reportId} (the report itself was delivered)"
@@ -454,6 +526,7 @@ internal class FeedbackOutbox(
         const val REPORT = "report.json"
         const val BLOBS = "blobs"
         const val ATTEMPTS = "attempts"
+        const val FEEDBACK_ID = "feedback-id"
 
         /** Caps: 50 entries AND 50 MB — screen recordings can be ~25 MB each. */
         const val MAX_ENTRIES = 50
@@ -533,6 +606,9 @@ internal class FeedbackOutbox(
  *    only when attempts >= [MAX_ATTACHMENT_ATTEMPTS] AND the report is at least [GIVE_UP_AGE_MS]
  *    old, and says so: one warning per missing attachment, then
  *    [Outcome.Rejected] with a [CatchDevAttachmentsNotDelivered].
+ *  - **Backoff.** After a counted attempt, a flush leaves that entry alone until
+ *    [retryDelayMs] has passed since it (60 s, doubling, at most 6 h), and moves on to the
+ *    others. No timers: the next launch, reconnect or foreground past that time retries it.
  *
  * Blocking — always run on a background executor.
  */
@@ -540,6 +616,8 @@ internal class OutboxDelivery(
     private val outbox: FeedbackOutbox,
     private val client: FeedbackClient,
     private val uploader: AttachmentUploader,
+    /** Epoch millis. Injectable so tests can walk the backoff and give-up schedules. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** How one delivery attempt ended. Only [Delivered] and [Rejected] are final. */
     internal sealed class Outcome {
@@ -602,6 +680,7 @@ internal class OutboxDelivery(
      * Deliver every pending entry, oldest first. Stops at the first entry that stays [Queued]
      * (the backend is unreachable), but moves past one whose attachments are still pending: the
      * backend answered, and one stuck upload must not hold back every report queued after it.
+     * An entry still inside its retry backoff is skipped the same way, without being touched.
      * Each entry is owned for the duration of its delivery, so an entry a submit is already
      * delivering is skipped rather than sent a second time.
      *
@@ -614,6 +693,7 @@ internal class OutboxDelivery(
         try {
             for (queued in outbox.pending()) {
                 val reportId = queued.reportId
+                if (isBackingOff(reportId)) continue // its next attachment retry isn't due yet
                 if (!outbox.hold(reportId)) continue // another worker owns it
                 val outcome =
                     try {
@@ -630,6 +710,18 @@ internal class OutboxDelivery(
         } finally {
             flushing.set(false)
         }
+    }
+
+    /**
+     * Whether this entry's attachments failed recently enough that a flush should leave it alone.
+     * Applies only once a POST was acked (attempts >= 1); the last counted attempt is the
+     * attempts file's modification time.
+     */
+    private fun isBackingOff(reportId: String): Boolean {
+        val attempts = outbox.incompleteAttempts(reportId)
+        if (attempts < 1) return false
+        val last = outbox.lastAttemptAt(reportId) ?: return false
+        return clock() < last + retryDelayMs(attempts)
     }
 
     /**
@@ -703,9 +795,9 @@ internal class OutboxDelivery(
             return Outcome.Delivered(feedbackId)
         }
 
-        val attempts = outbox.recordIncompleteAttempt(entry.reportId)
+        val attempts = outbox.recordIncompleteAttempt(entry.reportId, feedbackId, at = clock())
         val missing = failures.size + unstored
-        if (!shouldGiveUp(attempts, report.time)) {
+        if (!shouldGiveUp(attempts, report.time, clock())) {
             CatchDev.log("report ${entry.reportId}: $missing attachment(s) still missing after attempt $attempts — retrying later")
             return Outcome.AttachmentsPending(feedbackId)
         }
@@ -738,6 +830,18 @@ internal class OutboxDelivery(
          * foregrounds during a short R2 outage can't use up the attempts.
          */
         const val GIVE_UP_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+        /** Backoff between attachment retries: 60 s after the first counted attempt... */
+        const val RETRY_BASE_MS = 60_000L
+
+        /** ...doubling each time, up to 6 h. */
+        const val RETRY_MAX_MS = 6L * 60 * 60 * 1000
+
+        /** min(60 s × 2^(attempts−1), 6 h) — how long after a counted attempt the next one may run. */
+        fun retryDelayMs(attempts: Int): Long {
+            val doublings = (attempts - 1).coerceIn(0, 20) // 2^20 minutes is far past the cap
+            return minOf(RETRY_BASE_MS shl doublings, RETRY_MAX_MS)
+        }
 
         /**
          * The 4xx codes that mean "not now", not "no": a rate limit (429 — which our own

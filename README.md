@@ -122,11 +122,15 @@ The queue is capped at 50 reports / 50 MB, evicting the oldest first — except 
 report is never evicted for being over the byte budget (one big recording is kept, not lost).
 A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped.
 
+A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
+no more. The reporter stops offering to add more at that point ("Up to 10 attachments").
+
 Attachments are retried, never silently dropped. If an attachment fails to upload, the report
 still goes out, so its text reaches your dashboard right away. The SDK keeps the attachment and
-retries it on the same triggers, re-sending the report under the same idempotency key. It gives
-up only after 5 attempts that reached the backend **and** once the report is at least 7 days
-old, and it logs a warning (tag `CatchDev`) for each attachment it gives up on.
+retries it on the same triggers, re-sending the report under the same idempotency key. Retries
+back off: the next one waits 1 minute after a failed attempt, doubling each time up to 6 hours.
+It gives up only after 5 attempts that reached the backend **and** once the report is at least
+7 days old, and it logs a warning (tag `CatchDev`) for each attachment it gives up on.
 
 `OnFeedbackSentListener` fires once per report, with its final outcome — never while the report
 is queued or its attachments are still uploading:
@@ -134,7 +138,8 @@ is queued or its attachments are still uploading:
 | Callback | Meaning |
 |---|---|
 | `onResult(true, id, null)` | The report and every attachment were delivered. |
-| `onResult(false, id, error)` with a `CatchDevAttachmentsNotDelivered` | The report was delivered, but the SDK gave up on `missingCount` of its attachments. |
+| `onResult(false, id, error)` with a `CatchDevAttachmentsNotDelivered` | The report was delivered, but the SDK gave up on `missingCount` of its attachments. If the queue evicted it, `underlyingError` is a `CatchDevOutboxFull`. |
+| `onResult(false, null, error)` with a `CatchDevOutboxFull` | The queue was full, so the report was evicted before it was ever delivered. |
 | `onResult(false, null, error)` | The report was rejected (`CatchDevError.Server`) or could not be sent. |
 
 ## Permissions

@@ -128,7 +128,7 @@ object CatchDev {
             appContext = appCtx
             configuration = Configuration(apiKey, endpoint ?: Configuration.DEFAULT_ENDPOINT)
             if (outbox == null) {
-                val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx))
+                val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx), onEvicted = ::onOutboxEviction)
                 outbox = box
                 delivery = OutboxDelivery(box, client, uploader)
             }
@@ -480,7 +480,7 @@ object CatchDev {
     internal fun clearOutboxForTesting() {
         val context = synchronized(lock) { outbox?.clear(); appContext } ?: return
         synchronized(lock) {
-            val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(context))
+            val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(context), onEvicted = ::onOutboxEviction)
             outbox = box
             delivery = OutboxDelivery(box, client, uploader)
         }
@@ -488,17 +488,22 @@ object CatchDev {
 
     /**
      * Fallback when nothing could be persisted: upload + POST straight from memory, by the same
-     * rules as the outbox (try every attachment, always POST the report). With nothing on disk to
-     * retry from, an incomplete attempt is final at once; the reporter keeps the same report id,
-     * so tapping Send again re-sends and the backend dedupes.
+     * rules as the outbox (at most [AttachmentCap.MAX] attachments, try every one, always POST
+     * the report). With nothing on disk to retry from, an incomplete attempt is final at once;
+     * the reporter keeps the same report id, so tapping Send again re-sends and the backend
+     * dedupes.
      */
     private fun sendWithoutOutbox(
         report: FeedbackReport,
         blobs: List<PendingBlob>,
         config: Configuration,
     ): OutboxDelivery.Outcome {
+        val (kept, dropped) = AttachmentCap.split(blobs) { it.kind == AttachmentKind.SCREENSHOT }
+        for (blob in dropped) {
+            warn("report ${report.reportId} has more than ${AttachmentCap.MAX} attachments: dropped a ${blob.kind.wire} attachment")
+        }
         val failures = mutableListOf<Pair<PendingBlob, Throwable>>()
-        for (blob in blobs) {
+        for (blob in kept) {
             try {
                 report.attachments = report.attachments +
                     uploader.upload(blob.data, blob.kind, blob.contentType, blob.filename, blob.annotated, config)
@@ -558,6 +563,28 @@ object CatchDev {
             synchronized(lock) { connectivityWatched = false }
             Log.w(TAG, "connectivity monitoring unavailable; queued reports flush on next start(): ${e.message}")
         }
+    }
+
+    /** The outbox evicted a report to stay under its caps: that's its final outcome. */
+    private fun onOutboxEviction(evicted: FeedbackOutbox.EvictedReport) {
+        log("outbox evicted report ${evicted.reportId}")
+        notifyListener(outcomeForEviction(evicted))
+    }
+
+    /**
+     * What the host hears about an evicted report. If a POST was ever acked, the text is in the
+     * dashboard and only attachments were lost; otherwise the whole report is gone.
+     */
+    internal fun outcomeForEviction(evicted: FeedbackOutbox.EvictedReport): OutboxDelivery.Outcome.Rejected {
+        val full = CatchDevOutboxFull(evicted.reportId)
+        if (evicted.attempts < 1) return OutboxDelivery.Outcome.Rejected(full)
+        // An acked entry is only still queued because something is missing; when its bytes
+        // all uploaded, what's missing is a reference the backend didn't store — at least one.
+        val missing = evicted.missingAttachments.coerceAtLeast(1)
+        return OutboxDelivery.Outcome.Rejected(
+            CatchDevAttachmentsNotDelivered(evicted.reportId, missing, full),
+            evicted.feedbackId ?: evicted.reportId,
+        )
     }
 
     /**
