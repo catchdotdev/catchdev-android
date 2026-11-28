@@ -62,11 +62,29 @@ CatchDev.start(this, "ck_your_key");
 That's it — shake the device to open the reporter. (On an emulator, use **Extended
 controls → Virtual sensors**, or call `CatchDev.presentReporter()` from a button.)
 
+### Endpoint
+
+`start` takes an optional endpoint, for a self-hosted or local backend:
+
+```kotlin
+CatchDev.start(this, "ck_your_key", "https://feedback.example.com")
+```
+
+It must be an `https://` URL. Plain `http://` is accepted only for a backend on your own
+machine: `localhost`, `127.0.0.1`, `[::1]`, and `10.0.2.2`, the emulator's name for the machine
+it runs on. (Android itself blocks cleartext traffic by default, so a debug build also needs a
+network security config that permits it for that host. On a physical device, run
+`adb reverse tcp:4000 tcp:4000` and use `http://localhost:4000`.)
+
+Any other endpoint is refused: `start` logs an error (logcat tag `CatchDev`), the SDK stays
+stopped, and nothing is sent.
+
 ## API
 
 ```kotlin
-CatchDev.start(context, apiKey)                 // + optional endpoint for self-hosted/local
+CatchDev.start(context, apiKey)                 // + optional https endpoint for self-hosted/local
 CatchDev.setUser(id, email)                     // attach an end-user identity
+CatchDev.reset()                                // on sign-out: forget the user, delete queued reports
 CatchDev.setMetadata(mapOf("screen" to "Cart")) // custom key/values
 CatchDev.setEnvironment("production")           // tag the environment
 CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
@@ -105,27 +123,70 @@ Fields: message, screenshot (file), email?, userId?, appVersion, appBuild, osVer
 
 CatchDev collects the feedback text, a screenshot of the current screen, and basic device
 info (model, OS version, SDK version, locale) **only when the user initiates a report**
-(shake or `presentReporter()`). It is sent over HTTPS to your catch.dev endpoint. A report is
-held in the app's **private internal storage** (`noBackupFilesDir/catchdev/outbox`) from the
-moment the user taps Send until the backend acknowledges it — that's what makes an offline
-report survive — and is deleted immediately on delivery. It is deliberately rooted in
-`noBackupFilesDir`, so an undelivered report is **never** copied off the device by Android Auto
-Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
-`dataExtractionRules` exclusion of your own. In **Play Console → Data safety**, declare
-*User-generated content* (and *Device or other IDs* if you set a user id). Secure
-(`FLAG_SECURE`) screens are skipped.
+(shake or `presentReporter()`).
+
+**In transit.** The report is sent over HTTPS to your catch.dev endpoint, and each attachment
+over HTTPS to the upload URL that endpoint hands out. The SDK enforces this: `start` refuses an
+endpoint that isn't `https://`, an upload URL that isn't `https://` is not used, and a redirect
+is never followed, so the access key and the report reach only the host you configured. The one
+exception is for local development: plain `http://` to `localhost`, `127.0.0.1`, `[::1]` or
+`10.0.2.2` (see [Endpoint](#endpoint)).
+
+**On the device.** A report is held in the app's **private internal storage**
+(`noBackupFilesDir/catchdev/outbox`) from the moment the user taps Send until the backend
+acknowledges it — that's what makes an offline report survive. It stays there until it is
+delivered, and no longer than the limits under [Offline support](#offline-support) allow;
+`CatchDev.reset()` deletes it at once. A file the user attaches waits in
+`noBackupFilesDir/catchdev/staging` while the reporter is open. Both folders are deliberately
+rooted in `noBackupFilesDir`, so an undelivered report is **never** copied off the device by
+Android Auto Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
+`dataExtractionRules` exclusion of your own. The SDK never writes your access key to storage:
+each queued report carries only a SHA-256 hash of it.
+
+In **Play Console → Data safety**, declare *User-generated content* (and *Device or other IDs*
+if you set a user id). Secure (`FLAG_SECURE`) screens are skipped. Failed requests you record
+with `recordFailedRequest` are cut down to method, `scheme://host/path` and status: the query
+string, the fragment, credentials in the URL and path parameters are dropped.
+
+## Signing out and switching accounts
+
+A queued report belongs to the access key and endpoint it was written under. If your app calls
+`CatchDev.start` again with another key or endpoint — a second account, another environment —
+reports still queued from before are **not** sent with the new one. They wait until the SDK is
+started with their own key and endpoint again, and are dropped once they are 30 days old.
+
+When a user signs out, call `reset`:
+
+```kotlin
+CatchDev.reset()
+```
+
+It deletes every report still queued on the device, attachments included: they are not sent,
+and the listener is not called for them. It also clears the identity set with `setUser` /
+`setUserEmail`, the custom metadata, the breadcrumb trail and the failed requests you recorded.
+The SDK stays started with the same key, endpoint, environment and options, so set any app-wide
+metadata again afterwards. A report whose upload is already under way may still arrive. If you
+call `reset` before `start`, the queue is deleted when `start` is next called.
 
 ## Offline support
 
 Send never fails because the device is offline. The report and its attachments are written to
 disk **before** any network call, so tapping Send while offline shows "Saved — we'll send it
 when you're back online". The SDK then delivers it when connectivity returns, when your app
-next comes to the foreground, or on the next `CatchDev.start()`. Reports carry a
+next comes to the foreground, or on the next `CatchDev.start()` — always with the key and to
+the endpoint it was written under (see
+[Signing out and switching accounts](#signing-out-and-switching-accounts)). Reports carry a
 client-generated idempotency key, so a retry can't create a duplicate.
+
+While a report is on its way the reporter shows "Sending report…". As soon as the report is
+saved on the device, that screen offers **Close** (Back works too) and the delivery carries on
+without it. Every request has a connect and a read timeout, and an upload that makes no
+progress for a minute is abandoned and retried later.
 
 The queue is capped at 50 reports / 50 MB, evicting the oldest first — except that a lone
 report is never evicted for being over the byte budget (one big recording is kept, not lost).
-A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped.
+A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped. So is
+a report that is still undelivered 30 days after it was written.
 
 A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
 no more. The reporter stops offering to add more at that point ("Up to 10 attachments").
@@ -143,8 +204,9 @@ is queued or its attachments are still uploading:
 | Callback | Meaning |
 |---|---|
 | `onResult(true, id, null)` | The report and every attachment were delivered. |
-| `onResult(false, id, error)` with a `CatchDevAttachmentsNotDelivered` | The report was delivered, but the SDK gave up on `missingCount` of its attachments. If the queue evicted it, `underlyingError` is a `CatchDevOutboxFull`. |
+| `onResult(false, id, error)` with a `CatchDevAttachmentsNotDelivered` | The report was delivered, but the SDK gave up on `missingCount` of its attachments. If the queue evicted it, `underlyingError` is a `CatchDevOutboxFull`; if it turned 30 days old first, a `CatchDevReportExpired`. |
 | `onResult(false, null, error)` with a `CatchDevOutboxFull` | The queue was full, so the report was evicted before it was ever delivered. |
+| `onResult(false, null, error)` with a `CatchDevReportExpired` | The report was still undelivered 30 days after it was written, so it was dropped. |
 | `onResult(false, null, error)` | The report was rejected (`CatchDevError.Server`) or could not be sent. |
 
 ## Permissions

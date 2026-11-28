@@ -60,6 +60,25 @@ class FeedbackClientSendTest {
         assertEquals(401, (error as CatchDevError.Server).status)
     }
 
+    /**
+     * The API answers with a redirect to another host. It is a failed send — and the other host,
+     * which would have been handed the report and its `x-access-token`, hears nothing.
+     */
+    @Test
+    fun aRedirectIsAFailedSendAndIsNotFollowed() {
+        val elsewhere = MockWebServer()
+        elsewhere.start()
+        elsewhere.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_from_elsewhere\"}"))
+        server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", elsewhere.url("/api/v1/feedback/report")))
+
+        val error = send().exceptionOrNull()
+
+        assertEquals(302, (error as CatchDevError.Server).status)
+        assertEquals(0, elsewhere.requestCount)
+        assertEquals("not retried either: a redirect is the server's answer", 1, server.requestCount)
+        elsewhere.shutdown()
+    }
+
     @Test
     fun retriesOnceThenSucceeds() {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))

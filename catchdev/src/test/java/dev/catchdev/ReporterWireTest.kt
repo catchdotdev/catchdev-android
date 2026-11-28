@@ -10,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 /**
  * Wire-contract coverage for the redesigned reporter's new fields: multipart encoding,
@@ -101,6 +102,37 @@ class ReporterWireTest {
         assertTrue(attachment.annotated)
         assertEquals("/api/v1/feedback/upload-url", server.takeRequest().path)
         assertEquals("PUT", server.takeRequest().method)
+        server.shutdown()
+    }
+
+    /** A file is uploaded from disk as a stream: same handshake, same bytes, never loaded whole. */
+    @Test
+    fun uploaderStreamsAFileFromDisk() {
+        val server = MockWebServer()
+        server.start()
+        val putUrl = server.url("/put/abc").toString()
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("{\"uploadUrl\":\"$putUrl\",\"key\":\"feedback/uploads/abc.zip\"}"),
+        )
+        server.enqueue(MockResponse().setResponseCode(200))
+        val config = Configuration("k", server.url("/").toString().trimEnd('/'))
+        val bytes = ByteArray(150_000) { (it % 251).toByte() }
+        val file = File.createTempFile("catchdev-upload", ".zip").apply { writeBytes(bytes) }
+
+        val attachment = AttachmentUploader().upload(file, AttachmentKind.FILE, "application/zip", "logs.zip", false, config)
+
+        assertEquals("feedback/uploads/abc.zip", attachment.key)
+        assertEquals(bytes.size, attachment.size)
+        val mint = server.takeRequest()
+        assertEquals("k", mint.getHeader("x-access-token"))
+        assertTrue(mint.body.readUtf8().contains("\"size\":${bytes.size}"))
+        val put = server.takeRequest()
+        assertEquals("PUT", put.method)
+        assertEquals("application/zip", put.getHeader("Content-Type"))
+        assertEquals("the upload host never sees the access key", null, put.getHeader("x-access-token"))
+        assertTrue(bytes.contentEquals(put.body.readByteArray()))
+        file.delete()
         server.shutdown()
     }
 

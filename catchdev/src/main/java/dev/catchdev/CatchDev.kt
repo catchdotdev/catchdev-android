@@ -15,6 +15,7 @@ import android.os.Looper
 import android.util.Log
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Entry point for the catch.dev user-feedback SDK.
@@ -76,6 +77,9 @@ object CatchDev {
     private var delivery: OutboxDelivery? = null
     private var connectivityWatched = false
 
+    /** [reset] came before the first [start], when there was no context to find the queue with. */
+    private var purgeOnStart = false
+
     private var appContext: Context? = null
     private var configuration: Configuration? = null
     private var user: FeedbackUser? = null
@@ -118,20 +122,48 @@ object CatchDev {
 
     // ---- Public API ----
 
-    /** Start the SDK. `endpoint` defaults to the production catch.dev API. */
+    /**
+     * Start the SDK. `endpoint` defaults to the production catch.dev API.
+     *
+     * The endpoint must be an `https://` URL. Plain `http://` is accepted only for a backend on
+     * your own machine: `localhost`, `127.0.0.1`, `[::1]`, and `10.0.2.2`, the emulator's name
+     * for the machine it runs on. Any other endpoint is refused: an error is logged (tag
+     * `CatchDev`), the SDK stays stopped, and nothing is sent.
+     *
+     * Calling it again with another key or endpoint switches to that one. Reports still queued
+     * from before are never sent there: they wait for a start with their own key and endpoint,
+     * for up to 30 days. To delete them at once — when a user signs out — call [reset].
+     */
     @JvmStatic
     @JvmOverloads
     fun start(context: Context, apiKey: String, endpoint: String? = null) {
         val application = context.applicationContext as? Application
         val appCtx = context.applicationContext
+        val target = (endpoint ?: Configuration.DEFAULT_ENDPOINT).trim().trimEnd('/')
+        val allowed = Http.isAllowed(target)
+        val purge: Boolean
         synchronized(lock) {
             appContext = appCtx
-            configuration = Configuration(apiKey, endpoint ?: Configuration.DEFAULT_ENDPOINT)
+            // A refused endpoint stops the SDK. Carrying on with the previous configuration would
+            // send to the very place the host just asked to leave.
+            configuration = if (allowed) Configuration(apiKey, target) else null
             if (outbox == null) {
                 val box = FeedbackOutbox(FeedbackOutbox.defaultDirectory(appCtx), onEvicted = ::onOutboxEviction)
                 outbox = box
                 delivery = OutboxDelivery(box, client, uploader)
             }
+            purge = purgeOnStart
+            purgeOnStart = false
+        }
+        // On the outbox executor, ahead of the flush below: disk IO, and nothing may be sent first.
+        if (purge) outboxExecutor.execute { FeedbackOutbox.purge(appCtx) }
+        if (!allowed) {
+            Log.e(
+                TAG,
+                "start(): the endpoint must be an https:// URL. Plain http:// is accepted only for " +
+                    "localhost, 127.0.0.1, [::1] and 10.0.2.2. CatchDev is not started and no report will be sent.",
+            )
+            return
         }
         if (application != null) {
             install(application)
@@ -142,7 +174,11 @@ object CatchDev {
         // Adopt an outbox an older SDK left in filesDir (which Auto Backup copies off-device)
         // before draining. On the outbox executor: it is disk IO, and being single-threaded it
         // also guarantees the move completes before the flush that follows reads the directory.
-        outboxExecutor.execute { runCatching { FeedbackOutbox.migrateLegacyDirectory(appCtx) } }
+        outboxExecutor.execute {
+            runCatching { FeedbackOutbox.migrateLegacyDirectory(appCtx) }
+            // Files a reporter staged and never sent, because the process died with it open.
+            AttachmentStaging.reap(appCtx)
+        }
         // Drain anything a previous run left queued (offline, or killed mid-send).
         flushOutbox()
     }
@@ -157,6 +193,34 @@ object CatchDev {
      */
     @JvmStatic
     fun setUserEmail(email: String?) = synchronized(lock) { user = FeedbackUser(user?.id, email) }
+
+    /**
+     * Forget the current end user. Call it when they sign out, so that nothing of theirs is left
+     * for the next person who uses the app on this device.
+     *
+     * - Deletes every report still queued on the device, attachments included. They are not
+     *   sent, and [OnFeedbackSentListener] is not called for them. A report whose upload is
+     *   already under way may still arrive.
+     * - Clears the identity set with [setUser] / [setUserEmail], the custom metadata, the
+     *   breadcrumb trail and the recorded failed requests.
+     *
+     * The SDK stays started: the key, the endpoint, the environment and the options are kept.
+     * The files are deleted before this returns. Called before [start], it clears what is in
+     * memory and the queue is deleted by the next [start].
+     */
+    @JvmStatic
+    fun reset() {
+        val context: Context?
+        synchronized(lock) {
+            user = null
+            metadata = emptyMap()
+            breadcrumbs.clear()
+            context = appContext
+            if (context == null) purgeOnStart = true
+        }
+        CatchDevNetworkCapture.clear()
+        if (context != null) FeedbackOutbox.purge(context)
+    }
 
     /** Replace all custom metadata. Use [putMetadata] to add/update a single key. */
     @JvmStatic
@@ -248,7 +312,13 @@ object CatchDev {
         get() = synchronized(lock) { networkCaptureEnabled }
         set(value) = synchronized(lock) { networkCaptureEnabled = value }
 
-    /** Record a failed host request for the diagnostic (no-op unless capture is enabled). */
+    /**
+     * Record a failed host request for the diagnostic (no-op unless capture is enabled).
+     *
+     * Only the method, `scheme://host/path` and the status are kept. The query string, the
+     * fragment, credentials in the URL and path parameters (`;jsessionid=…`) are dropped before
+     * anything is stored. The path itself is kept, so don't pass a URL whose path is a secret.
+     */
     @JvmStatic
     fun recordFailedRequest(method: String, url: String, status: Int) {
         if (synchronized(lock) { networkCaptureEnabled }) {
@@ -260,7 +330,7 @@ object CatchDev {
     @JvmStatic
     fun presentReporter() {
         if (synchronized(lock) { configuration } == null) {
-            Log.w(TAG, "presentReporter() called before start(context, apiKey) — ignored.")
+            Log.w(TAG, "presentReporter(): CatchDev is not started (no start(context, apiKey), or its endpoint was refused) — ignored.")
             return
         }
         val alreadyPresenting = synchronized(lock) {
@@ -345,6 +415,9 @@ object CatchDev {
      * didn't; the host's [OnFeedbackSentListener] fires only on a final outcome.
      *
      * Blocking on the calling thread until the entry is on disk — call off the main thread.
+     *
+     * Returns whether it is on disk. From then on nobody needs to wait for [callback]: the outbox
+     * delivers the report by itself, in this process or the next.
      */
     internal fun submit(
         message: String,
@@ -357,7 +430,7 @@ object CatchDev {
         excluded: Set<DiagnosticId> = emptySet(),
         reportId: String? = null,
         callback: (OutboxDelivery.Outcome) -> Unit,
-    ) {
+    ): Boolean {
         val config: Configuration?
         val snapshotUser: FeedbackUser?
         val snapshotMeta: Map<String, String>
@@ -377,7 +450,7 @@ object CatchDev {
             val failure = OutboxDelivery.Outcome.Rejected(CatchDevError.NotStarted)
             notifyListener(failure)
             callback(failure)
-            return
+            return false
         }
         val report =
             FeedbackReport(message).apply {
@@ -431,7 +504,9 @@ object CatchDev {
         var persisted = false
         if (box != null && deliverer != null) {
             box.hold(report.reportId)
-            persisted = box.enqueue(report, attachments)
+            // Stamped with the key and endpoint in force NOW: a later start() with another pair
+            // must not be able to send it.
+            persisted = box.enqueue(report, attachments, config.destination)
             if (!persisted) box.release(report.reportId)
         }
         // The user's Send runs on its own executor, so it can never queue behind a background
@@ -466,11 +541,12 @@ object CatchDev {
             notifyListener(outcome)
             callback(outcome)
         }
+        return persisted
     }
 
     /**
-     * Deliver every queued report. Safe to call often — it no-ops on an empty outbox, and
-     * overlapping flushes coalesce ([OutboxDelivery.flush]).
+     * Deliver every report queued under the current key and endpoint. Safe to call often — it
+     * no-ops on an empty outbox, and overlapping flushes coalesce ([OutboxDelivery.flush]).
      */
     internal fun flushOutbox() {
         val config = synchronized(lock) { configuration } ?: return
@@ -501,6 +577,23 @@ object CatchDev {
         }
     }
 
+    /** Test hook: block until every flush (and purge) queued so far has run. */
+    internal fun awaitOutboxIdleForTesting() {
+        outboxExecutor.submit {}.get(30, TimeUnit.SECONDS)
+    }
+
+    /**
+     * Test hook: back to how things are before the first [start]. This `object` otherwise stays
+     * started, and rooted at one test's directory, for the life of the test JVM.
+     */
+    internal fun stopForTesting() = synchronized(lock) {
+        appContext = null
+        configuration = null
+        outbox = null
+        delivery = null
+        purgeOnStart = false
+    }
+
     /**
      * Fallback when nothing could be persisted: upload + POST straight from memory, by the same
      * rules as the outbox (at most [AttachmentCap.MAX] attachments, try every one, always POST
@@ -520,8 +613,7 @@ object CatchDev {
         val failures = mutableListOf<Pair<PendingBlob, Throwable>>()
         for (blob in kept) {
             try {
-                report.attachments = report.attachments +
-                    uploader.upload(blob.data, blob.kind, blob.contentType, blob.filename, blob.annotated, config)
+                report.attachments = report.attachments + blob.upload(uploader, config)
             } catch (error: Throwable) {
                 failures += blob to error
             }
@@ -539,7 +631,7 @@ object CatchDev {
         val unstored = sent.attachmentsStored?.let { (listed - it).coerceAtLeast(0) } ?: 0
         if (failures.isEmpty() && unstored == 0) return OutboxDelivery.Outcome.Delivered(id)
         for ((blob, error) in failures) {
-            warn("attachment of kind ${blob.kind.wire} of report ${report.reportId} was not delivered (no outbox to retry from): ${error.message}")
+            warn("attachment of kind ${blob.kind.wire} of report ${report.reportId} was not delivered (no outbox to retry from): ${failureKind(error)}")
         }
         repeat(unstored) {
             warn("an attachment of report ${report.reportId} was not stored by the server ($listed listed, ${sent.attachmentsStored} stored)")
@@ -580,24 +672,26 @@ object CatchDev {
         }
     }
 
-    /** The outbox evicted a report to stay under its caps: that's its final outcome. */
+    /** The outbox dropped a report, to stay under its caps or for its age: that's its final outcome. */
     private fun onOutboxEviction(evicted: FeedbackOutbox.EvictedReport) {
-        log("outbox evicted report ${evicted.reportId}")
+        log("outbox dropped report ${evicted.reportId}")
         notifyListener(outcomeForEviction(evicted))
     }
 
     /**
-     * What the host hears about an evicted report. If a POST was ever acked, the text is in the
-     * dashboard and only attachments were lost; otherwise the whole report is gone.
+     * What the host hears about a report the outbox evicted or let expire. If a POST was ever
+     * acked, the text is in the dashboard and only attachments were lost; otherwise the whole
+     * report is gone.
      */
     internal fun outcomeForEviction(evicted: FeedbackOutbox.EvictedReport): OutboxDelivery.Outcome.Rejected {
-        val full = CatchDevOutboxFull(evicted.reportId)
-        if (evicted.attempts < 1) return OutboxDelivery.Outcome.Rejected(full)
+        val cause: Exception =
+            if (evicted.expired) CatchDevReportExpired(evicted.reportId) else CatchDevOutboxFull(evicted.reportId)
+        if (evicted.attempts < 1) return OutboxDelivery.Outcome.Rejected(cause)
         // An acked entry is only still queued because something is missing; when its bytes
         // all uploaded, what's missing is a reference the backend didn't store — at least one.
         val missing = evicted.missingAttachments.coerceAtLeast(1)
         return OutboxDelivery.Outcome.Rejected(
-            CatchDevAttachmentsNotDelivered(evicted.reportId, missing, full),
+            CatchDevAttachmentsNotDelivered(evicted.reportId, missing, cause),
             evicted.feedbackId ?: evicted.reportId,
         )
     }

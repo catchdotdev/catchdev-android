@@ -26,6 +26,7 @@ public class JavaApiTest {
         CatchDev.start(context, "ck_your_key");
         CatchDev.recordFailedRequest("GET", "https://api.example.com/cart", 500);
         CatchDev.presentReporter();
+        CatchDev.reset();
     }
 
     @After

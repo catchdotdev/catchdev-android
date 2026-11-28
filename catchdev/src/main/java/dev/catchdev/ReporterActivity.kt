@@ -36,7 +36,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -114,6 +114,14 @@ class ReporterActivity : Activity() {
     private lateinit var tabBug: Labelled
 
     private var loading = false
+
+    /**
+     * True once the report being sent is in the outbox. From then on this screen may be left:
+     * the outbox delivers the report with or without it. Until then it may not, because a send
+     * that could not be persisted has only this screen to report a failure to.
+     */
+    private var canLeaveWhileSending = false
+
     // Snapshot the global toggle ONCE for this reporter instance, so `buildContent` (which
     // builds the lateinit contactField) and `send` (which reads it) can never disagree if a
     // host flips the flag mid-lifecycle — that mismatch would crash on the uninitialized field.
@@ -125,6 +133,7 @@ class ReporterActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AttachmentStaging.opened(reportId)
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenName = CatchDev.consumePendingScreenName()
         contactFieldEnabled = CatchDev.isContactFieldEnabled
@@ -140,13 +149,18 @@ class ReporterActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (loading) return
+        if (loading && !canLeaveWhileSending) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        // Delete the staged files on the send thread, so behind any Send that is still copying
+        // them into the outbox.
+        val context = applicationContext
+        val reporterId = reportId
+        sendExecutor.execute { AttachmentStaging.closed(context, reporterId) }
         fileExecutor.shutdown()
         sendExecutor.shutdown()
     }
@@ -722,6 +736,7 @@ class ReporterActivity : Activity() {
     private var annotatingId: String? = null
 
     private fun removeAttachment(id: String) {
+        attachments.filter { it.id == id }.forEach { it.file?.delete() }
         attachments.removeAll { it.id == id }
         refreshAttachments()
     }
@@ -792,41 +807,57 @@ class ReporterActivity : Activity() {
                 // refused for that whole window, so the file can never be left out of the report.
                 pendingFileReads += 1
                 refreshAttachments() // show a placeholder card straight away
-                // Read on the file thread (never the main thread: an ANR; never the send thread:
-                // it would block the user's Send), size-cap BEFORE reading into memory (OOM), and
-                // guard against unreadable/removed files.
+                // Copy on the file thread (never the main thread: an ANR; never the send thread:
+                // it would block the user's Send), and guard against unreadable/removed files.
                 fileExecutor.execute {
                     val (name, size) = queryFileMeta(uri)
-                    val bytes = if (size != null && size > MAX_FILE_BYTES) {
-                        null // provider already declared it too large: don't open it at all
-                    } else {
-                        try {
-                            // Read at most MAX_FILE_BYTES + 1 — NOT readBytes(). A content provider
-                            // that reports no SIZE (or lies) would otherwise let readBytes() pull an
-                            // arbitrarily large file fully into memory before the size check runs;
-                            // the streaming cloud provider this executor exists for is exactly that
-                            // case. The caller rejects anything over MAX_FILE_BYTES.
-                            contentResolver.openInputStream(uri)?.use { readCapped(it, MAX_FILE_BYTES + 1) }
-                        } catch (e: Throwable) {
-                            null // unreadable, removed, or out of memory
-                        }
-                    }
+                    val (staged, tooLarge) = stage(uri, size)
                     runOnUiThread {
                         // Decrement FIRST and unconditionally: a read that failed must still
                         // release the Send gate, or the reporter is stuck refusing to send.
                         pendingFileReads = (pendingFileReads - 1).coerceAtLeast(0)
-                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (isFinishing || isDestroyed) {
+                            staged?.delete()
+                            return@runOnUiThread
+                        }
                         when {
-                            size != null && size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
-                            bytes == null -> toast("Couldn’t read that file.")
-                            bytes.size > MAX_FILE_BYTES -> toast("That file is too large (max 25 MB).")
-                            attachments.size >= AttachmentCap.MAX -> toast(AttachmentCap.LIMIT_HINT)
-                            else -> attachments.add(PendingAttachment(AttachmentKind.FILE, bytes, mime, name))
+                            tooLarge -> toast("That file is too large (max 25 MB).")
+                            staged == null -> toast("Couldn’t read that file.")
+                            attachments.size >= AttachmentCap.MAX -> {
+                                staged.delete()
+                                toast(AttachmentCap.LIMIT_HINT)
+                            }
+                            else -> attachments.add(PendingAttachment(AttachmentKind.FILE, ByteArray(0), mime, name, file = staged))
                         }
                         refreshAttachments()
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Copy a picked document into this reporter's staging folder — straight to disk through a
+     * small buffer, never into memory: ten 25 MB attachments would not fit in the heap.
+     *
+     * Returns the staged file; or `null to true` when it is over the size limit; or
+     * `null to false` when it could not be read.
+     */
+    private fun stage(uri: Uri, declaredSize: Long?): Pair<File?, Boolean> {
+        // The provider already declared it too large: don't open it at all.
+        if (declaredSize != null && declaredSize > MAX_FILE_BYTES) return null to true
+        return try {
+            val target = AttachmentStaging.newFile(this, reportId)
+            // The copy enforces the limit itself: a provider that reports no SIZE (or lies) — the
+            // streaming cloud provider the file thread exists for is exactly that case — is cut
+            // off there instead of filling the disk.
+            when (contentResolver.openInputStream(uri)?.use { AttachmentStaging.copyCapped(it, target, MAX_FILE_BYTES.toLong()) }) {
+                true -> target to false
+                false -> null to true
+                null -> null to false
+            }
+        } catch (e: Throwable) {
+            null to false // unreadable, removed, or no room on disk
         }
     }
 
@@ -851,10 +882,10 @@ class ReporterActivity : Activity() {
         // Drop the keyboard so it doesn't sit over the sending/outcome overlay (the EditText keeps
         // focus otherwise, and the IME stays up behind the full-cover overlay).
         hideKeyboard()
-        // Snapshot the attachment bytes on the main thread (annotation mutates them there), then
+        // Snapshot the attachments on the main thread (annotation mutates them there), then
         // hand them to submit(), which persists report + bytes to the outbox BEFORE any network
         // call. Offline is therefore a durable "queued", not a failure.
-        val blobs = attachments.map { PendingBlob(it.kind, it.contentType, it.filename, it.annotated, it.data) }
+        val blobs = attachments.map { it.toBlob() }
         val contact = if (contactFieldEnabled) contactField.text.toString() else null
         val type = reportType
         val sev = if (type == ReportType.BUG) severity else null
@@ -863,7 +894,7 @@ class ReporterActivity : Activity() {
         val name = screenName
 
         sendExecutor.execute {
-            CatchDev.submit(
+            val saved = CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
                 contactEmail = contact, attachments = blobs, screenName = name,
                 excluded = excludedSnapshot, reportId = reportId,
@@ -884,12 +915,26 @@ class ReporterActivity : Activity() {
                     }
                 }
             }
+            if (saved) runOnUiThread { offerToLeaveWhileSending() }
         }
     }
 
     private fun setLoading(value: Boolean) {
         loading = value
+        canLeaveWhileSending = false
         if (value) showSendingOverlay() else removeOverlay()
+    }
+
+    /**
+     * The report is in the outbox, which delivers it whether or not this screen stays open — so
+     * stop holding the user here. An upload can take minutes on a weak link.
+     */
+    private fun offerToLeaveWhileSending() {
+        if (!loading || isFinishing || isDestroyed) return // the outcome got here first
+        canLeaveWhileSending = true
+        for (tag in listOf(SENDING_HINT_TAG, SENDING_CLOSE_TAG)) {
+            rootFrame.findViewWithTag<View>(tag)?.visibility = View.VISIBLE
+        }
     }
 
     private fun showSendingOverlay() {
@@ -900,16 +945,43 @@ class ReporterActivity : Activity() {
             setBackgroundColor(theme.bg)
             isClickable = true
             tag = OVERLAY_TAG
+            setPadding(dp(40), dp(40), dp(40), dp(40))
         }
-        overlay.addView(ProgressBar(this))
+        // Explicit WRAP widths: a vertical LinearLayout hands its children MATCH_PARENT, which
+        // leaves a TextView's text at the left edge whatever the parent's gravity says.
+        fun centred(marginTopDp: Int) = LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(marginTopDp)
+        }
+        overlay.addView(ProgressBar(this), centred(0))
         overlay.addView(TextView(this).apply {
             text = "Sending report…"
             setTextColor(theme.text)
             textSize = 18f
             typeface = fontSemibold
+            gravity = Gravity.CENTER
             tag = "catchdev.reporter.sending"
-            setPadding(0, dp(16), 0, 0)
-        })
+        }, centred(16))
+        // The way out, shown once the report is in the outbox (offerToLeaveWhileSending). Both
+        // are laid out from the start, invisible, so nothing jumps when they appear.
+        overlay.addView(TextView(this).apply {
+            text = "Your report is saved. You can close this screen and it will keep sending."
+            setTextColor(theme.textMuted)
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            visibility = View.INVISIBLE
+            tag = SENDING_HINT_TAG
+        }, centred(6))
+        overlay.addView(flatButton().apply {
+            text = "Close"
+            setTextColor(theme.text)
+            textSize = 15f
+            typeface = fontSemibold
+            background = bordered(theme.elevated, theme.border, 14f)
+            visibility = View.INVISIBLE
+            tag = SENDING_CLOSE_TAG
+            setOnClickListener { finish() }
+        }, LinearLayout.LayoutParams(dp(200), dp(46)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(26) })
         rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
     }
 
@@ -1073,25 +1145,6 @@ class ReporterActivity : Activity() {
             if (bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it)) it.toByteArray() else null
         }
 
-    /**
-     * Reads at most [limit] bytes from [stream] — a memory-bounded alternative to `readBytes()`
-     * for attachments whose size the content provider doesn't report (or misreports). Allocates at
-     * most [limit] bytes regardless of the true file length; the caller rejects a result that hits
-     * the cap as "too large".
-     */
-    private fun readCapped(stream: InputStream, limit: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        var total = 0
-        while (total < limit) {
-            val n = stream.read(buffer, 0, minOf(buffer.size, limit - total))
-            if (n < 0) break
-            out.write(buffer, 0, n)
-            total += n
-        }
-        return out.toByteArray()
-    }
-
     private fun section(label: String, content: View, optional: Boolean = false): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1230,6 +1283,8 @@ class ReporterActivity : Activity() {
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
         const val OVERLAY_TAG = "catchdev.reporter.overlay"
+        const val SENDING_HINT_TAG = "catchdev.reporter.sending.hint"
+        const val SENDING_CLOSE_TAG = "catchdev.reporter.sending.close"
         const val REQ_ANNOTATE = 7001
         const val REQ_FILE = 7002
         const val MAX_FILE_BYTES = 25 * 1024 * 1024

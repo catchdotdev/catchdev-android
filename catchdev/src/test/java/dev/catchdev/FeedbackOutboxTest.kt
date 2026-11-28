@@ -61,6 +61,10 @@ class FeedbackOutboxTest {
 
     private fun config() = Configuration("k", server.url("/").toString().trimEnd('/'))
 
+    /** Queue for the configuration these tests deliver under, the way `CatchDev.submit` does. */
+    private fun FeedbackOutbox.enqueue(report: FeedbackReport, blobs: List<PendingBlob>) =
+        enqueue(report, blobs, config().destination)
+
     private fun outbox(
         maxEntries: Int = 50,
         maxBytes: Long = 50L * 1024 * 1024,
@@ -106,6 +110,8 @@ class FeedbackOutboxTest {
     private fun entryDir(reportId: String) = File(root, reportId)
 
     private fun daysAgo(days: Int) = Timestamps.format(System.currentTimeMillis() - days * DAY_MS)
+
+    private fun secondsAgo(seconds: Int) = Timestamps.format(System.currentTimeMillis() - seconds * 1000L)
 
     private fun ok(id: String, stored: Int? = null) =
         MockResponse().setResponseCode(200)
@@ -517,8 +523,8 @@ class FeedbackOutboxTest {
     fun anEntryWaitingOutItsBackoffDoesNotBlockTheOthers() {
         route(put = { MockResponse().setResponseCode(403) }, report = { n -> ok("fb_$n") })
         val outbox = outbox()
-        val waiting = report("waiting", time = "2026-01-01T00:00:01.000Z")
-        val fresh = report("fresh", time = "2026-01-01T00:00:02.000Z")
+        val waiting = report("waiting", time = secondsAgo(2))
+        val fresh = report("fresh", time = secondsAgo(1))
         assertTrue(outbox.enqueue(waiting, listOf(screenshot())))
         assertTrue(outbox.enqueue(fresh, emptyList()))
         val t0 = System.currentTimeMillis()
@@ -554,8 +560,8 @@ class FeedbackOutboxTest {
     fun theFlushMovesPastAnEntryWhoseAttachmentsArePending() {
         route(put = { MockResponse().setResponseCode(403) }, report = { n -> ok("fb_$n", stored = 0) })
         val outbox = outbox()
-        val stuck = report("stuck", time = "2026-01-01T00:00:01.000Z")
-        val plain = report("plain", time = "2026-01-01T00:00:02.000Z")
+        val stuck = report("stuck", time = secondsAgo(2))
+        val plain = report("plain", time = secondsAgo(1))
         assertTrue(outbox.enqueue(stuck, listOf(screenshot())))
         assertTrue(outbox.enqueue(plain, emptyList()))
 

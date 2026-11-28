@@ -37,7 +37,9 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * End-to-end UI tests for the redesigned reporter (Espresso + a real local MockWebServer),
@@ -63,6 +65,7 @@ class ReporterActivityTest {
     fun tearDown() {
         server.shutdown()
         CatchDev.isContactFieldEnabled = false // reset the global toggle between tests
+        CatchDev.setOnFeedbackSentListener(null)
     }
 
     @Test
@@ -103,6 +106,41 @@ class ReporterActivityTest {
             val body = request!!.body.readUtf8()
             assertTrue(body.contains("name=\"type\"\r\n\r\nbug"))
             assertTrue(body.contains("name=\"severity\"\r\n\r\nblocks"))
+        }
+    }
+
+    /**
+     * "Sending report…" is not a trap. On a slow link — here the backend takes three seconds to
+     * answer — the screen offers Close as soon as the report is saved on the device, and the
+     * delivery finishes without it.
+     */
+    @Test
+    fun sendingCanBeClosedOnceTheReportIsSavedAndTheReportStillArrives() {
+        val finished = CountDownLatch(1)
+        val outcome = AtomicReference<Triple<Boolean, String?, Throwable?>>()
+        CatchDev.setOnFeedbackSentListener { success, feedbackId, error ->
+            outcome.set(Triple(success, feedbackId, error))
+            finished.countDown()
+        }
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_slow\"}").setHeadersDelay(3, TimeUnit.SECONDS),
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").perform(typeText("Slow link"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            // Through the Activity rather than Espresso from here: Espresso waits for an idle
+            // main thread, and the sending screen's spinner never lets it be idle.
+            val close = "catchdev.reporter.sending.close"
+            awaitOnActivity(scenario) { it.window.decorView.findViewWithTag<View>(close)?.visibility == View.VISIBLE }
+            scenario.onActivity { it.window.decorView.findViewWithTag<View>(close).performClick() }
+            assertFinishes(scenario)
+
+            assertTrue("the delivery finished without its screen", finished.await(15, TimeUnit.SECONDS))
+            assertEquals(Triple(true, "fb_slow", null), outcome.get())
+            val request = server.takeRequest(1, TimeUnit.SECONDS)
+            assertNotNull(request)
+            assertTrue(request!!.body.readUtf8().contains("name=\"message\"\r\n\r\nSlow link"))
         }
     }
 
@@ -302,6 +340,21 @@ class ReporterActivityTest {
             }
         }
         tag(value).check(matches(isDisplayed()))
+    }
+
+    /** Poll the reporter on its own thread until [condition] holds. */
+    private fun awaitOnActivity(
+        scenario: ActivityScenario<ReporterActivity>,
+        timeoutMs: Long = 5000,
+        condition: (ReporterActivity) -> Boolean,
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var met = false
+        while (!met && System.currentTimeMillis() < deadline) {
+            scenario.onActivity { met = condition(it) }
+            if (!met) Thread.sleep(50)
+        }
+        assertTrue("the reporter never got there", met)
     }
 
     private fun assertFinishes(scenario: ActivityScenario<ReporterActivity>) {

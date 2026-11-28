@@ -1,7 +1,5 @@
 package dev.catchdev
 
-import java.net.URI
-
 /**
  * Bounded store of FAILED host network calls for the reporter's "Failed network calls"
  * diagnostic. As on iOS, the SDK doesn't intercept the host's networking (that would break
@@ -9,10 +7,19 @@ import java.net.URI
  * enables it (`CatchDev.isNetworkCaptureEnabled = true`) and reports failures via
  * `CatchDev.recordFailedRequest(...)`, typically from a one-line OkHttp `Interceptor`
  * (https://catch.dev/docs/android#failed-network-calls). Records are REDACTED to
- * method + scheme://host/path + status.
+ * method + scheme://host/path + status — see [redact].
  */
 internal object CatchDevNetworkCapture {
     private const val CAPACITY = 20
+
+    /** `scheme://authority/path`, or `//authority/path`. A backslash ends the authority too. */
+    private val HIERARCHICAL = Regex("""^(?:([A-Za-z][A-Za-z0-9+.\-]*):)?//([^/\\]*)(.*)$""", RegexOption.DOT_MATCHES_ALL)
+    private val OPAQUE = Regex("""^[A-Za-z][A-Za-z0-9+.\-]*:""")
+
+    /** Names whose values are credentials more often than not. Matching too much costs nothing. */
+    private val SENSITIVE_NAME =
+        Regex("token|key|secret|pass|pwd|sig|auth|session|code|credential|x-amz-", RegexOption.IGNORE_CASE)
+
     private val lock = Any()
     private val records = ArrayDeque<FailedRequest>()
 
@@ -27,16 +34,33 @@ internal object CatchDevNetworkCapture {
 
     fun clear() = synchronized(lock) { records.clear() }
 
-    /** Keep scheme://host/path only — never the query string, headers or body. */
-    private fun redact(url: String): String =
-        try {
-            val uri = URI(url)
-            buildString {
-                uri.scheme?.let { append(it).append("://") }
-                uri.host?.let { append(it) }
-                uri.path?.let { append(it) }
-            }
-        } catch (_: Exception) {
-            url.substringBefore('?')
+    /**
+     * Keep `scheme://host/path` only. Dropped: the query string and the fragment, credentials in
+     * the authority (`user:password@`), the port, and path parameters (`;jsessionid=…`). A path
+     * segment written as `name=value` loses its value when the name looks like a credential.
+     *
+     * Split by hand rather than with `java.net.URI`, which rejects many URLs apps really send (a
+     * space, a `|`, a `{`): whatever it rejected used to be kept whole up to the `?`, credentials
+     * and fragment included.
+     */
+    internal fun redact(url: String): String {
+        // Everything from the first '?' or '#' on is query or fragment.
+        val base = url.trim().substringBefore('#').substringBefore('?')
+        HIERARCHICAL.find(base)?.let { match ->
+            val (scheme, authority, path) = match.destructured
+            val hostAndPort = authority.substringAfterLast('@') // no credentials
+            val host = if (hostAndPort.startsWith("[")) hostAndPort.substringBefore(']') + "]" else hostAndPort.substringBefore(':')
+            return (if (scheme.isEmpty()) "//" else "$scheme://") + host + redactPath(path)
+        }
+        // mailto:, tel:, data: — what follows the scheme is not a path, and may be personal.
+        OPAQUE.find(base)?.let { return it.value }
+        return redactPath(base)
+    }
+
+    private fun redactPath(path: String): String =
+        path.split('/').joinToString("/") { segment ->
+            val plain = segment.substringBefore(';') // no path parameters
+            val name = plain.substringBefore('=', missingDelimiterValue = "")
+            if (name.isNotEmpty() && SENSITIVE_NAME.containsMatchIn(name)) "$name=REDACTED" else plain
         }
 }

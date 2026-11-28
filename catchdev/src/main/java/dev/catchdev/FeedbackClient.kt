@@ -1,23 +1,19 @@
 package dev.catchdev
 
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
-/** Header marking SDK-internal traffic so network capture never records the SDK's own calls. */
-internal const val CATCHDEV_INTERNAL_HEADER = "X-CatchDev-Internal"
-
 /**
  * Builds and sends the `multipart/form-data` request for a feedback report using
  * `HttpURLConnection` — zero third-party HTTP dependency (mirrors the iOS URLSession core).
+ * The connection itself, and the rules every connection obeys, are in [Http].
  */
 internal class FeedbackClient(
     private val executor: Executor = Executors.newSingleThreadExecutor(),
     private val boundaryProvider: () -> String = { "catchdev-${UUID.randomUUID()}" },
+    private val http: Http = Http(),
 ) {
     fun interface Callback {
         fun onResult(result: Result<String>)
@@ -85,34 +81,13 @@ internal class FeedbackClient(
         configuration: Configuration,
         retriesRemaining: Int,
     ): SendResult {
-        val body = buildBody(report).let { it.contentType to it.encoded() }
-        val url = URL(configuration.endpoint.trimEnd('/') + "/api/v1/feedback/report")
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            setRequestProperty("x-access-token", configuration.apiKey)
-            setRequestProperty("Content-Type", body.first)
-            setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
-        }
-        try {
-            connection.outputStream.use { it.write(body.second) }
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                throw CatchDevError.Server(status)
-            }
-            val text = connection.inputStream.bufferedReader().use(BufferedReader::readText)
-            return parse(text)
-        } catch (e: CatchDevError.Server) {
-            throw e
-        } catch (e: Exception) {
-            if (retriesRemaining > 0) {
-                return perform(report, configuration, retriesRemaining - 1)
-            }
-            throw CatchDevError.Transport(e)
-        } finally {
-            connection.disconnect()
+        val form = buildBody(report)
+        val headers = mapOf("x-access-token" to configuration.apiKey, "Content-Type" to form.contentType)
+        return try {
+            parse(http.post(configuration.endpoint.trimEnd('/') + "/api/v1/feedback/report", headers, form.encoded()).body)
+        } catch (e: CatchDevError.Transport) {
+            // A non-2xx (a redirect included) is the server's answer and is not retried here.
+            if (retriesRemaining > 0) perform(report, configuration, retriesRemaining - 1) else throw e
         }
     }
 

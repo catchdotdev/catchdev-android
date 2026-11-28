@@ -1,13 +1,43 @@
 package dev.catchdev
 
+import org.json.JSONObject
+import java.security.MessageDigest
+
 /** Immutable SDK configuration created by [CatchDev.start]. */
 internal data class Configuration(
     val apiKey: String,
     val endpoint: String = DEFAULT_ENDPOINT,
 ) {
+    /** Where a report queued under this configuration belongs. */
+    val destination: Destination
+        get() = Destination(endpoint.trimEnd('/'), Destination.hash(apiKey))
+
     companion object {
         /** Production catch.dev API host. */
         const val DEFAULT_ENDPOINT = "https://api.catch.dev"
+    }
+}
+
+/**
+ * Which backend, and which app on it, a queued report was written for: the endpoint, and a
+ * SHA-256 of the access key. Kept beside each outbox entry, so a report queued under one key is
+ * never delivered with another — an app that switches account or environment, or a shared device
+ * after sign-out. The key itself is never written to the device.
+ */
+internal data class Destination(val endpoint: String, val keyHash: String) {
+    fun toJson(): String = JSONObject().put("endpoint", endpoint).put("keyHash", keyHash).toString()
+
+    companion object {
+        fun fromJson(json: JSONObject): Destination? {
+            val endpoint = json.stringOrNull("endpoint") ?: return null
+            val keyHash = json.stringOrNull("keyHash") ?: return null
+            return Destination(endpoint, keyHash)
+        }
+
+        fun hash(apiKey: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(apiKey.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
     }
 }
 
@@ -37,7 +67,7 @@ sealed class CatchDevError(message: String) : Exception(message) {
  * 7 days old. Without a durable outbox (disk unwritable) there is nothing to retry from, so the
  * first incomplete attempt is final; tapping Send again re-sends with the same report id. And if
  * the outbox evicts the report to stay under its caps first, [underlyingError] is a
- * [CatchDevOutboxFull].
+ * [CatchDevOutboxFull]; if the report turns 30 days old first, a [CatchDevReportExpired].
  *
  * Its own type rather than a new [CatchDevError] case, so an exhaustive `when` over
  * [CatchDevError] keeps compiling. Mirrors the Apple SDK's `CatchDevAttachmentsNotDelivered`.
@@ -47,7 +77,10 @@ class CatchDevAttachmentsNotDelivered(
     val reportId: String,
     /** How many of the report's attachments are not in the dashboard. */
     val missingCount: Int,
-    /** The last upload error, a [CatchDevOutboxFull] on eviction, or null when the backend just didn't store a reference. */
+    /**
+     * The last upload error, a [CatchDevOutboxFull] on eviction, a [CatchDevReportExpired] on
+     * expiry, or null when the backend just didn't store a reference.
+     */
     val underlyingError: Throwable?,
 ) : Exception("$missingCount attachment(s) of report $reportId could not be delivered", underlyingError)
 
@@ -67,3 +100,22 @@ class CatchDevOutboxFull(
     /** The report's client-generated id — the backend's idempotency key. */
     val reportId: String,
 ) : Exception("The feedback outbox was full, so report $reportId was dropped")
+
+/**
+ * The report waited in the outbox for 30 days without being delivered, so the SDK deleted it.
+ * That takes a device that stayed offline, a server that kept failing, or an app that from then
+ * on was started with a different key or endpoint: a queued report is only ever sent with the
+ * key, and to the endpoint, it was written under. Handed to [CatchDev.OnFeedbackSentListener]
+ * once for that report:
+ *
+ * - **Never delivered:** `onResult(false, null, CatchDevReportExpired)`.
+ * - **Report delivered, attachments still pending:** it arrives as the `underlyingError` of a
+ *   [CatchDevAttachmentsNotDelivered], via `onResult(false, feedbackId, …)`.
+ *
+ * Its own type rather than a new [CatchDevError] case, so an exhaustive `when` over
+ * [CatchDevError] keeps compiling.
+ */
+class CatchDevReportExpired(
+    /** The report's client-generated id — the backend's idempotency key. */
+    val reportId: String,
+) : Exception("Report $reportId was not delivered within 30 days, so it was dropped")

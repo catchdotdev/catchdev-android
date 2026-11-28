@@ -1,9 +1,10 @@
 package dev.catchdev
 
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 
 /**
  * Uploads an attachment's bytes DIRECTLY to Cloudflare R2 via a backend-minted presigned
@@ -11,11 +12,16 @@ import java.net.URL
  * dependency-free (`HttpURLConnection`, mirrors the iOS URLSession uploader). Two hops:
  *   1. `POST <endpoint>/api/v1/feedback/upload-url` → `{ uploadUrl, key }`
  *   2. `PUT` the bytes to `uploadUrl`
+ *
+ * The bytes are streamed to the connection, so a 25 MB attachment kept on disk is never read
+ * into memory whole. Both hops obey the rules in [Http]: the upload URL must be https too.
+ *
  * Blocking — call from a background thread. Throws [CatchDevError] on failure.
  */
-internal class AttachmentUploader {
+internal class AttachmentUploader(private val http: Http = Http()) {
     data class Minted(val uploadUrl: String, val key: String)
 
+    /** Upload bytes that are already in memory (a screenshot). */
     fun upload(
         data: ByteArray,
         kind: AttachmentKind,
@@ -23,20 +29,41 @@ internal class AttachmentUploader {
         filename: String?,
         annotated: Boolean,
         configuration: Configuration,
+    ): Attachment =
+        upload(data.size.toLong(), { ByteArrayInputStream(data) }, kind, contentType, filename, annotated, configuration)
+
+    /** Upload a file from disk without loading it. */
+    fun upload(
+        file: File,
+        kind: AttachmentKind,
+        contentType: String,
+        filename: String?,
+        annotated: Boolean,
+        configuration: Configuration,
+    ): Attachment =
+        upload(file.length(), { FileInputStream(file) }, kind, contentType, filename, annotated, configuration)
+
+    private fun upload(
+        length: Long,
+        open: () -> InputStream,
+        kind: AttachmentKind,
+        contentType: String,
+        filename: String?,
+        annotated: Boolean,
+        configuration: Configuration,
     ): Attachment {
-        val minted = requestUploadUrl(kind, contentType, data.size, filename, configuration)
-        put(data, minted.uploadUrl, contentType)
-        return Attachment(minted.key, kind, contentType, data.size, filename, annotated)
+        val minted = requestUploadUrl(kind, contentType, length, filename, configuration)
+        open().use { http.put(minted.uploadUrl, contentType, length, it) }
+        return Attachment(minted.key, kind, contentType, length.toInt(), filename, annotated)
     }
 
     fun requestUploadUrl(
         kind: AttachmentKind,
         contentType: String,
-        size: Int,
+        size: Long,
         filename: String?,
         configuration: Configuration,
     ): Minted {
-        val url = URL(configuration.endpoint.trimEnd('/') + "/api/v1/feedback/upload-url")
         val body =
             JSONObject().apply {
                 put("kind", kind.wire)
@@ -44,57 +71,20 @@ internal class AttachmentUploader {
                 put("size", size)
                 filename?.let { put("filename", it) }
             }.toString()
-        val connection =
-            (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("x-access-token", configuration.apiKey)
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
+        val headers = mapOf("x-access-token" to configuration.apiKey, "Content-Type" to "application/json")
+        val response =
+            http.post(configuration.endpoint.trimEnd('/') + "/api/v1/feedback/upload-url", headers, body.toByteArray(Charsets.UTF_8))
+        val json =
+            try {
+                JSONObject(response.body)
+            } catch (e: Exception) {
+                // Not Transport(e): a JSON error's message quotes the text it choked on, and that
+                // text holds the upload URL.
+                throw CatchDevError.Transport(Refusal("the upload-url answer was not JSON"))
             }
-        try {
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val status = connection.responseCode
-            if (status !in 200..299) throw CatchDevError.Server(status)
-            val text = connection.inputStream.bufferedReader().use(BufferedReader::readText)
-            val json = JSONObject(text)
-            val uploadUrl = json.optString("uploadUrl", "")
-            val key = json.optString("key", "")
-            if (uploadUrl.isEmpty() || key.isEmpty()) throw CatchDevError.Server(status)
-            return Minted(uploadUrl, key)
-        } catch (e: CatchDevError) {
-            throw e
-        } catch (e: Exception) {
-            throw CatchDevError.Transport(e)
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    fun put(data: ByteArray, uploadUrl: String, contentType: String) {
-        val connection =
-            (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "PUT"
-                doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                // Stream the known-length body instead of buffering a second in-memory copy.
-                setFixedLengthStreamingMode(data.size)
-                setRequestProperty("Content-Type", contentType)
-                setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
-            }
-        try {
-            connection.outputStream.use { it.write(data) }
-            val status = connection.responseCode
-            if (status !in 200..299) throw CatchDevError.Server(status)
-        } catch (e: CatchDevError) {
-            throw e
-        } catch (e: Exception) {
-            throw CatchDevError.Transport(e)
-        } finally {
-            connection.disconnect()
-        }
+        val uploadUrl = json.optString("uploadUrl", "")
+        val key = json.optString("key", "")
+        if (uploadUrl.isEmpty() || key.isEmpty()) throw CatchDevError.Server(response.status)
+        return Minted(uploadUrl, key)
     }
 }

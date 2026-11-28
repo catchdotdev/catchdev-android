@@ -208,7 +208,7 @@ class FeedbackListenerTest {
         // A week-old report that has already failed four attempts that reached the backend.
         val old = FeedbackReport("Old report").apply { time = Timestamps.format(System.currentTimeMillis() - 8 * DAY_MS) }
         val box = outbox()
-        assertTrue(box.enqueue(old, listOf(screenshot())))
+        assertTrue(box.enqueue(old, listOf(screenshot()), configuration().destination))
         repeat(4) { box.recordIncompleteAttempt(old.reportId, "fb_1", at = System.currentTimeMillis() - DAY_MS) }
 
         CatchDev.flushOutbox()
@@ -345,6 +345,9 @@ class FeedbackListenerTest {
 
     private fun outbox() =
         FeedbackOutbox(FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext()))
+
+    /** The key and endpoint [setUp] started the SDK with. */
+    private fun configuration() = Configuration("k", server.url("/").toString().trimEnd('/'))
 
     private fun screenshot() =
         PendingBlob(AttachmentKind.SCREENSHOT, "image/jpeg", "screenshot.jpg", annotated = false, data = byteArrayOf(1, 2, 3))

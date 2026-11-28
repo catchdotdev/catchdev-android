@@ -1,6 +1,7 @@
 package dev.catchdev
 
 import android.graphics.Bitmap
+import java.io.File
 import java.util.UUID
 
 /**
@@ -8,6 +9,9 @@ import java.util.UUID
  * to R2 via a presigned URL and turned into an [Attachment] reference. Kept local (not
  * uploaded on add) so the design's "Uploading…" send step is honest and nothing is
  * uploaded for an abandoned report.
+ *
+ * A screenshot's JPEG is in [data]. A file the user attached is in [file] instead, staged on
+ * disk ([AttachmentStaging]), and its [data] is empty: it can be 25 MB.
  */
 internal class PendingAttachment(
     val kind: AttachmentKind,
@@ -17,7 +21,16 @@ internal class PendingAttachment(
     var annotated: Boolean = false,
     var thumbnail: Bitmap? = null,
     val id: String = UUID.randomUUID().toString(),
-)
+    val file: File? = null,
+) {
+    /** What [CatchDev.submit] persists: the bytes, or the file to copy them from. */
+    fun toBlob(): PendingBlob =
+        if (file != null) {
+            PendingBlob(kind, contentType, filename, annotated, file)
+        } else {
+            PendingBlob(kind, contentType, filename, annotated, data)
+        }
+}
 
 /**
  * At most [MAX] attachment references per report: the backend keeps only the first 10 it is
