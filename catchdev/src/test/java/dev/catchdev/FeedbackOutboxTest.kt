@@ -600,7 +600,12 @@ class FeedbackOutboxTest {
      */
     @Test
     fun aRateLimitedReportStaysQueuedInsteadOfBeingDestroyed() {
-        server.enqueue(MockResponse().setResponseCode(429)) // Too Many Requests — our own burst
+        // Too Many Requests — our own burst. One answer per request the delivery makes: the
+        // upload URL for the screenshot, then the report itself. With only the first, the
+        // report POST found nothing queued on the mock server and this test passed by waiting
+        // out two read timeouts (40 s) without the report ever being answered 429.
+        server.enqueue(MockResponse().setResponseCode(429))
+        server.enqueue(MockResponse().setResponseCode(429))
 
         val outbox = outbox()
         val report = report()
@@ -609,6 +614,9 @@ class FeedbackOutboxTest {
         assertEquals(OutboxDelivery.Outcome.Queued, deliver(outbox, report.reportId))
         assertEquals("a 429 is retryable, not a rejection", 1, outbox.count())
         assertArrayEqualsBytes(byteArrayOf(5, 5, 5), File(entryDir(report.reportId), "blobs/0.bin").readBytes())
+        assertEquals("both requests were answered, neither timed out", 2, server.requestCount)
+        server.takeRequest() // the upload-url request
+        assertEquals("/api/v1/feedback/report", server.takeRequest().path)
     }
 
     @Test
