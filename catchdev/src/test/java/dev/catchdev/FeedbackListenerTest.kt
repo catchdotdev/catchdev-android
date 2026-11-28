@@ -252,6 +252,31 @@ class FeedbackListenerTest {
         assertTrue("the report itself was still POSTed", server.requestCount >= 3)
     }
 
+    /**
+     * Without a durable outbox the attachments upload from where they are. A staged file that is
+     * gone (see AttachmentStaging.reap) is left out there too, with a warning: no upload URL is
+     * asked for it, and the report and its other attachments are delivered.
+     */
+    @Test
+    fun withoutADurableOutboxAFileThatIsGoneIsLeftOutNotUploaded() {
+        val root = FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext())
+        root.deleteRecursively()
+        root.parentFile!!.mkdirs()
+        root.writeText("a file where the outbox directory should be") // every enqueue now fails
+        route()
+        val gone = PendingBlob(AttachmentKind.FILE, "text/plain", "gone.txt", annotated = false, file = File(root.parentFile, "reaped.txt"))
+
+        val outcome = submit("No disk, and a file that is gone", listOf(screenshot(), gone))
+
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), outcome)
+        val paths = generateSequence { server.takeRequest(100, TimeUnit.MILLISECONDS) }.map { it.path }.toList()
+        assertEquals("the screenshot's upload, its PUT, the report", 3, paths.size)
+        assertEquals(1, paths.count { it == "/api/v1/feedback/upload-url" })
+        assertTrue(
+            ShadowLog.getLogsForTag("CatchDev").any { it.type == Log.WARN && it.msg.contains("a file attachment could not be read") },
+        )
+    }
+
     // MARK: - Evicted by the outbox caps
 
     @Test

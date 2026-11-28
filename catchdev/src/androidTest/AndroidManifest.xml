@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Allow cleartext HTTP so instrumented tests can hit a local MockWebServer. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<!-- Allow cleartext HTTP so instrumented tests can hit a local MockWebServer (and the local
+     backend of RealBackendTest). The version stands in for a host app's, which the reports
+     carry as appVersion/appBuild: a library's test APK has none of its own. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:versionCode="1"
+    android:versionName="1.0-test">
     <application android:usesCleartextTraffic="true">
         <!-- A plain host screen for the real-capture test (ScreenshotCaptureTest). Test APK only. -->
         <activity

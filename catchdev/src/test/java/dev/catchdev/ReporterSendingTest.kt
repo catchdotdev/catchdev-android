@@ -132,6 +132,20 @@ class ReporterSendingTest {
         assertTrue(activity.isFinishing)
     }
 
+    /**
+     * The backend refuses a message over 5,000 characters with a 400, and a 400 deletes the
+     * report. The description stops there, so what the user sees in it is what arrives.
+     */
+    @Test
+    fun theDescriptionStopsAtWhatTheBackendTakes() {
+        answer.countDown() // no need to hold this one
+        val activity = openReporterAndSend("x".repeat(6_000))
+        assertEquals(5_000, tagged<EditText>(activity, "catchdev.reporter.message").text.length)
+
+        awaitVisible(activity, "catchdev.reporter.success.done")
+        assertTrue(server.takeRequest().body.readUtf8().contains("name=\"message\"\r\n\r\n" + "x".repeat(5_000) + "\r\n"))
+    }
+
     // MARK: - Helpers
 
     private fun openReporterAndSend(message: String): ReporterActivity {

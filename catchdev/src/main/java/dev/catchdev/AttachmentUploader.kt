@@ -52,9 +52,13 @@ internal class AttachmentUploader(private val http: Http = Http()) {
         annotated: Boolean,
         configuration: Configuration,
     ): Attachment {
-        val minted = requestUploadUrl(kind, contentType, length, filename, configuration)
-        open().use { http.put(minted.uploadUrl, contentType, length, it) }
-        return Attachment(minted.key, kind, contentType, length.toInt(), filename, annotated)
+        // Opened before the mint, so a file that is gone fails here without asking for an upload
+        // URL it could never fill.
+        return open().use { input ->
+            val minted = requestUploadUrl(kind, contentType, length, filename, configuration)
+            http.put(minted.uploadUrl, contentType, length, input)
+            Attachment(minted.key, kind, contentType, length.toInt(), filename, annotated)
+        }
     }
 
     fun requestUploadUrl(

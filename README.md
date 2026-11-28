@@ -77,7 +77,8 @@ network security config that permits it for that host. On a physical device, run
 `adb reverse tcp:4000 tcp:4000` and use `http://localhost:4000`.)
 
 Any other endpoint is refused: `start` logs an error (logcat tag `CatchDev`), the SDK stays
-stopped, and nothing is sent.
+stopped, and nothing is sent. Leave the endpoint out, or pass null or a blank string, for the
+default.
 
 ## API
 
@@ -108,16 +109,33 @@ The full options reference, including a failed-request recorder for OkHttp:
 
 `start` installs an app-wide shake detector (an accelerometer listener registered via
 `Application.ActivityLifecycleCallbacks`, which also tracks the foreground Activity). On a
-shake it captures the current window with **PixelCopy**, opens a self-contained
-`ReporterActivity`, and on **Send** flattens the annotation onto the screenshot and uploads
-everything as `multipart/form-data` to:
+shake it captures the current window with **PixelCopy** (on Android 7, by drawing the view
+hierarchy) and opens a self-contained `ReporterActivity`. Markup is drawn into the screenshot
+when the user taps Done on the annotation screen.
+
+On **Send** the report and its attachments are first saved on the device (see
+[Offline support](#offline-support)). Each attachment, the screenshot included, is then uploaded
+on its own, straight to storage, and the report is posted last, naming the attachments it carries:
 
 ```
-POST <endpoint>/api/v1/feedback/report
-Header: x-access-token: <apiKey>
-Fields: message, screenshot (file), email?, userId?, appVersion, appBuild, osVersion,
-        device, platform=android, environment?, locale, sdk, sdkVersion, meta (JSON), time
+1. For each attachment:
+   POST <endpoint>/api/v1/feedback/upload-url     → { uploadUrl, key }
+   Header: x-access-token: <apiKey>
+   Body (JSON): kind, contentType, size, filename?
+
+   PUT <uploadUrl>                                  the bytes; a presigned URL, so no access key
+
+2. POST <endpoint>/api/v1/feedback/report          multipart/form-data
+   Header: x-access-token: <apiKey>
+   Fields: message, type, severity?, area?, attachments? (JSON: each upload's key, kind,
+           contentType, size, filename?, annotated?), screenName?, email?, userId?, appVersion?,
+           appBuild?, osVersion?, device?, platform=android, environment?, locale?,
+           timezone?, sdk, sdkVersion, time, reportId,
+           meta (JSON: your metadata, the breadcrumbs, the session id, failed requests)
 ```
+
+A retry mints fresh upload URLs for whatever hasn't uploaded yet and posts the report again
+under the same `reportId`.
 
 ## Privacy (Google Play Data Safety)
 
@@ -137,14 +155,31 @@ exception is for local development: plain `http://` to `localhost`, `127.0.0.1`,
 acknowledges it — that's what makes an offline report survive. It stays there until it is
 delivered, and no longer than the limits under [Offline support](#offline-support) allow;
 `CatchDev.reset()` deletes it at once. A file the user attaches waits in
-`noBackupFilesDir/catchdev/staging` while the reporter is open. Both folders are deliberately
+`noBackupFilesDir/catchdev/staging` while the reporter is open. If the app is killed with the
+reporter open, it is deleted by `reset`, or by the first `start` a day later: sooner could take
+the files of a reporter open in another of your app's processes. Both folders are deliberately
 rooted in `noBackupFilesDir`, so an undelivered report is **never** copied off the device by
 Android Auto Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
 `dataExtractionRules` exclusion of your own. The SDK never writes your access key to storage:
 each queued report carries only a SHA-256 hash of it.
 
-In **Play Console → Data safety**, declare *User-generated content* (and *Device or other IDs*
-if you set a user id). Secure (`FLAG_SECURE`) screens are skipped. Failed requests you record
+In **Play Console → Data safety**, declare what a report can carry. Each type is collected only
+when a user chooses to send a report, so you can mark it optional. catch.dev processes reports on
+your behalf as a service provider, which Google doesn't count as sharing.
+
+| Data type in Play Console | What the SDK sends |
+|---|---|
+| App activity → Other user-generated content | The feedback text, and the screenshot sent with it |
+| App activity → App interactions | The screens visited before the report |
+| App info and performance → Diagnostics | Device model, OS and app version, locale, and any failed requests you record |
+| Photos and videos → Photos, and Files and docs | Images and files the user attaches |
+| Personal info → User IDs | The id you pass to `setUser` |
+| Personal info → Email address | An email you pass to `setUser`, or the contact field if you turn it on |
+
+Declare whatever you put in `setMetadata` as well. The SDK creates no device or advertising
+identifier: its session id is random, and new each time the app starts and after `reset()`.
+
+Secure (`FLAG_SECURE`) screens are skipped. Failed requests you record
 with `recordFailedRequest` are cut down to method, `scheme://host/path` and status: the query
 string, the fragment, credentials in the URL and path parameters are dropped.
 
@@ -154,6 +189,8 @@ A queued report belongs to the access key and endpoint it was written under. If 
 `CatchDev.start` again with another key or endpoint — a second account, another environment —
 reports still queued from before are **not** sent with the new one. They wait until the SDK is
 started with their own key and endpoint again, and are dropped once they are 30 days old.
+Rotating the access key in a new build works the same way: reports queued under the old key
+are never sent with the new one, so they wait until they expire.
 
 When a user signs out, call `reset`:
 
@@ -162,8 +199,10 @@ CatchDev.reset()
 ```
 
 It deletes every report still queued on the device, attachments included: they are not sent,
-and the listener is not called for them. It also clears the identity set with `setUser` /
-`setUserEmail`, the custom metadata, the breadcrumb trail and the failed requests you recorded.
+and the listener is not called for them. Files a closed reporter left staged go too. It also
+clears the identity set with `setUser` / `setUserEmail`, the custom metadata, the breadcrumb
+trail and the failed requests you recorded, and starts a new session id, so reports sent before
+and after can't be linked by it.
 The SDK stays started with the same key, endpoint, environment and options, so set any app-wide
 metadata again afterwards. A report whose upload is already under way may still arrive. If you
 call `reset` before `start`, the queue is deleted when `start` is next called.

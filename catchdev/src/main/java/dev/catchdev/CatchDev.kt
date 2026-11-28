@@ -82,6 +82,9 @@ object CatchDev {
 
     private var appContext: Context? = null
     private var configuration: Configuration? = null
+
+    /** The endpoint the SDK sends to, or null when it isn't started. For tests. */
+    internal val endpointForTesting: String? get() = synchronized(lock) { configuration?.endpoint }
     private var user: FeedbackUser? = null
     private var metadata: Map<String, String> = emptyMap()
     private var environment: String? = null
@@ -128,7 +131,8 @@ object CatchDev {
      * The endpoint must be an `https://` URL. Plain `http://` is accepted only for a backend on
      * your own machine: `localhost`, `127.0.0.1`, `[::1]`, and `10.0.2.2`, the emulator's name
      * for the machine it runs on. Any other endpoint is refused: an error is logged (tag
-     * `CatchDev`), the SDK stays stopped, and nothing is sent.
+     * `CatchDev`), the SDK stays stopped, and nothing is sent. Null or blank means the default,
+     * as on iOS: a blank value is usually a host's config entry that was never filled in.
      *
      * Calling it again with another key or endpoint switches to that one. Reports still queued
      * from before are never sent there: they wait for a start with their own key and endpoint,
@@ -139,7 +143,7 @@ object CatchDev {
     fun start(context: Context, apiKey: String, endpoint: String? = null) {
         val application = context.applicationContext as? Application
         val appCtx = context.applicationContext
-        val target = (endpoint ?: Configuration.DEFAULT_ENDPOINT).trim().trimEnd('/')
+        val target = endpoint?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: Configuration.DEFAULT_ENDPOINT
         val allowed = Http.isAllowed(target)
         val purge: Boolean
         synchronized(lock) {
@@ -156,7 +160,7 @@ object CatchDev {
             purgeOnStart = false
         }
         // On the outbox executor, ahead of the flush below: disk IO, and nothing may be sent first.
-        if (purge) outboxExecutor.execute { FeedbackOutbox.purge(appCtx) }
+        if (purge) outboxExecutor.execute { purgeFiles(appCtx) }
         if (!allowed) {
             Log.e(
                 TAG,
@@ -176,7 +180,9 @@ object CatchDev {
         // also guarantees the move completes before the flush that follows reads the directory.
         outboxExecutor.execute {
             runCatching { FeedbackOutbox.migrateLegacyDirectory(appCtx) }
-            // Files a reporter staged and never sent, because the process died with it open.
+            // Files a reporter staged and never sent, because the process died with it open. Only
+            // once they are a day old: start() runs in every process of the app, and this one may
+            // not know of a reporter open in another.
             AttachmentStaging.reap(appCtx)
         }
         // Drain anything a previous run left queued (offline, or killed mid-send).
@@ -200,9 +206,11 @@ object CatchDev {
      *
      * - Deletes every report still queued on the device, attachments included. They are not
      *   sent, and [OnFeedbackSentListener] is not called for them. A report whose upload is
-     *   already under way may still arrive.
+     *   already under way may still arrive. Files left staged by a reporter that is no longer
+     *   open go too.
      * - Clears the identity set with [setUser] / [setUserEmail], the custom metadata, the
      *   breadcrumb trail and the recorded failed requests.
+     * - Starts a new session id, so reports sent before and after can't be linked by it.
      *
      * The SDK stays started: the key, the endpoint, the environment and the options are kept.
      * The files are deleted before this returns. Called before [start], it clears what is in
@@ -215,11 +223,24 @@ object CatchDev {
             user = null
             metadata = emptyMap()
             breadcrumbs.clear()
+            // Under the lock submit() snapshots the user with, so a report has the old user and
+            // the old session, or the new session and no user.
+            SessionInfo.rotate()
             context = appContext
             if (context == null) purgeOnStart = true
         }
         CatchDevNetworkCapture.clear()
-        if (context != null) FeedbackOutbox.purge(context)
+        if (context != null) purgeFiles(context)
+    }
+
+    /**
+     * Delete what [reset] promises: the queue, and what reporters left staged. [start]'s own
+     * cleanup waits a day before it takes a staging folder (see [AttachmentStaging.reap]); a
+     * sign-out must not leave the last user's files behind that long.
+     */
+    private fun purgeFiles(context: Context) {
+        FeedbackOutbox.purge(context)
+        AttachmentStaging.reap(context, minAgeMs = 0)
     }
 
     /** Replace all custom metadata. Use [putMetadata] to add/update a single key. */
@@ -318,6 +339,7 @@ object CatchDev {
      * Only the method, `scheme://host/path` and the status are kept. The query string, the
      * fragment, credentials in the URL and path parameters (`;jsessionid=…`) are dropped before
      * anything is stored. The path itself is kept, so don't pass a URL whose path is a secret.
+     * What is kept of the URL is cut to 300 characters, and the method to 16.
      */
     @JvmStatic
     fun recordFailedRequest(method: String, url: String, status: Int) {
@@ -436,6 +458,7 @@ object CatchDev {
         val snapshotMeta: Map<String, String>
         val snapshotEnv: String?
         val snapshotBreadcrumbs: List<Breadcrumb>
+        val snapshotSession: String
         val captureOn: Boolean
         synchronized(lock) {
             config = configuration
@@ -443,6 +466,7 @@ object CatchDev {
             snapshotMeta = metadata
             snapshotEnv = environment
             snapshotBreadcrumbs = breadcrumbs.toList()
+            snapshotSession = SessionInfo.sessionId // with the user: reset() rotates it under this lock
             captureOn = networkCaptureEnabled
         }
         val context = appContext
@@ -474,7 +498,7 @@ object CatchDev {
                 this.locale = DeviceContext.locale
                 this.timezone = DeviceContext.timezone
                 // Diagnostics: session is always attached; the rest honor user exclusions.
-                this.sessionId = SessionInfo.sessionId
+                this.sessionId = snapshotSession
                 this.breadcrumbs = snapshotBreadcrumbs
                 if (captureOn) this.failedRequests = CatchDevNetworkCapture.snapshot()
                 if (DiagnosticId.SCREEN in excluded) this.screenName = null
@@ -612,6 +636,11 @@ object CatchDev {
         }
         val failures = mutableListOf<Pair<PendingBlob, Throwable>>()
         for (blob in kept) {
+            // Left out, as enqueue does: never mint an upload for a file that isn't there.
+            if (!blob.isAvailable()) {
+                warn(PendingBlob.unreadableWarning(report.reportId, blob))
+                continue
+            }
             try {
                 report.attachments = report.attachments + blob.upload(uploader, config)
             } catch (error: Throwable) {

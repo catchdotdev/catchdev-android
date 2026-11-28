@@ -9,6 +9,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -124,6 +125,44 @@ class SwitchingAccountsTest {
     }
 
     /**
+     * The session id is the one thing two reports carry that would tie them to one person. A
+     * sign-out starts a new one, so the next person's reports can't be linked to the last one's.
+     */
+    @Test
+    fun resetStartsANewSessionSoReportsBeforeAndAfterCannotBeLinked() {
+        start("ck_account_a")
+        for (id in listOf("fb_1", "fb_2", "fb_3")) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"$id\"}"))
+        }
+
+        submit("the first user's report")
+        submit("the first user's second report")
+        CatchDev.reset()
+        submit("the next user's report")
+
+        val sessions = List(3) { sessionIdIn(server.takeRequest().body.readUtf8()) }
+        assertEquals("one person's reports share a session", sessions[0], sessions[1])
+        assertNotEquals("the next person's don't", sessions[1], sessions[2])
+        assertTrue(sessions[2].matches(Regex("ses_[0-9a-f]{16}")))
+    }
+
+    /**
+     * `start()` waits a day before it takes what a reporter left staged (another of the app's
+     * processes may have it open). A sign-out doesn't wait: nothing of the last user's stays.
+     */
+    @Test
+    fun resetDeletesTheFilesAReporterLeftStaged() {
+        start("ck_account_a")
+        val staged = AttachmentStaging.newFile(context, "reporter-killed-with-the-app").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        start("ck_account_a") // the next launch: too soon for start() to take it
+        assertTrue(staged.exists())
+
+        CatchDev.reset()
+
+        assertFalse(staged.exists())
+    }
+
+    /**
      * An app that signs the last user out at launch calls `reset()` before it has called
      * `start()`. There is no context yet to find the queue with, so the next `start()` deletes
      * it — before its flush, not after — wherever an SDK version kept it.
@@ -169,6 +208,23 @@ class SwitchingAccountsTest {
         assertEquals(CatchDevError.NotStarted, error)
     }
 
+    /**
+     * A blank endpoint is usually a config value that was never filled in. It means the default,
+     * as on iOS (where a blank value parses to no URL), rather than leaving the SDK stopped or,
+     * as before, running with "" while every report sat in the queue for good.
+     */
+    @Test
+    fun aBlankEndpointMeansTheDefault() {
+        CatchDev.start(context, "ck_account_a", "  ")
+        CatchDev.awaitOutboxIdleForTesting()
+        assertEquals(Configuration.DEFAULT_ENDPOINT, CatchDev.endpointForTesting)
+
+        CatchDev.start(context, "ck_account_a", "")
+        CatchDev.awaitOutboxIdleForTesting()
+        assertEquals(Configuration.DEFAULT_ENDPOINT, CatchDev.endpointForTesting)
+        assertTrue(ShadowLog.getLogsForTag("CatchDev").none { it.type == Log.ERROR })
+    }
+
     /** Local development: plain http to this machine is accepted, stray whitespace and slash included. */
     @Test
     fun aLocalHttpEndpointIsAcceptedAndTidied() {
@@ -206,6 +262,11 @@ class SwitchingAccountsTest {
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** The session id a report's `meta` field carries. */
+    private fun sessionIdIn(body: String): String =
+        Regex("\"catchdev\\.sessionId\":\"(ses_[0-9a-f]+)\"").find(body)?.groupValues?.get(1)
+            ?: throw AssertionError("no session id in the report")
 
     private fun awaitListener(count: Int) {
         val deadline = System.currentTimeMillis() + 10_000

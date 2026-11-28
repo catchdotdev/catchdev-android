@@ -2,6 +2,7 @@ package dev.catchdev
 
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Locale
 
 /** Immutable SDK configuration created by [CatchDev.start]. */
 internal data class Configuration(
@@ -10,7 +11,7 @@ internal data class Configuration(
 ) {
     /** Where a report queued under this configuration belongs. */
     val destination: Destination
-        get() = Destination(endpoint.trimEnd('/'), Destination.hash(apiKey))
+        get() = Destination(Destination.canonical(endpoint), Destination.hash(apiKey))
 
     companion object {
         /** Production catch.dev API host. */
@@ -31,7 +32,32 @@ internal data class Destination(val endpoint: String, val keyHash: String) {
         fun fromJson(json: JSONObject): Destination? {
             val endpoint = json.stringOrNull("endpoint") ?: return null
             val keyHash = json.stringOrNull("keyHash") ?: return null
-            return Destination(endpoint, keyHash)
+            // Canonical on this side too, so an entry written before the rule still matches.
+            return Destination(canonical(endpoint), keyHash)
+        }
+
+        /**
+         * The endpoint without what doesn't change where a request goes: the letter case of the
+         * scheme and host, and trailing slashes. The Apple SDK's rule, so `HTTPS://API.catch.dev/`
+         * and `https://api.catch.dev` are one destination, and an app that tidies its endpoint
+         * between two releases doesn't strand the reports queued under the old spelling. The path
+         * keeps its case: a server may tell `/Feedback` from `/feedback`.
+         *
+         * Split by hand, like every other URL in the SDK, so no parser can refuse an endpoint
+         * that [Http.isAllowed] took.
+         */
+        fun canonical(endpoint: String): String {
+            val url = endpoint.trimEnd('/')
+            val schemeEnd = url.indexOf("://")
+            if (schemeEnd < 0) return url
+            val authorityStart = schemeEnd + 3
+            val authorityEnd = url.indexOfAny(charArrayOf('/', '?', '#'), authorityStart).takeIf { it >= 0 } ?: url.length
+            // Credentials in front of the host, if any, keep their case.
+            val hostStart = url.lastIndexOf('@', authorityEnd - 1).takeIf { it >= authorityStart }?.plus(1) ?: authorityStart
+            return url.substring(0, authorityStart).lowercase(Locale.ROOT) +
+                url.substring(authorityStart, hostStart) +
+                url.substring(hostStart, authorityEnd).lowercase(Locale.ROOT) +
+                url.substring(authorityEnd)
         }
 
         fun hash(apiKey: String): String =

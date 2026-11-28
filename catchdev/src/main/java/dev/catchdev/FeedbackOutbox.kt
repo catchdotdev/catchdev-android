@@ -3,6 +3,7 @@ package dev.catchdev
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,9 +28,30 @@ internal class PendingBlob private constructor(
     constructor(kind: AttachmentKind, contentType: String, filename: String?, annotated: Boolean, file: File) :
         this(kind, contentType, filename, annotated, null, file)
 
-    /** Put the bytes in [target]. */
-    fun writeTo(target: File) {
-        if (data != null) target.writeBytes(data) else file!!.copyTo(target, overwrite = true)
+    /**
+     * Whether the bytes are still there to send. A staged file can be gone by Send: a `start()`
+     * in another process of the app reaps staging folders it doesn't know are in use, once they
+     * are a day old.
+     */
+    fun isAvailable(): Boolean = data != null || file!!.let { it.isFile && it.canRead() }
+
+    /**
+     * Put the bytes in [target]. Returns false, and writes nothing, when the source file can't be
+     * opened (see [isAvailable]); throws when [target] can't be written.
+     */
+    fun writeTo(target: File): Boolean {
+        if (data != null) {
+            target.writeBytes(data)
+            return true
+        }
+        // Opened before the target exists: a source that's gone is told apart from a full disk.
+        val source = try {
+            FileInputStream(file!!)
+        } catch (e: Exception) {
+            return false
+        }
+        source.use { input -> target.outputStream().use { input.copyTo(it) } }
+        return true
     }
 
     /** Upload straight from where the bytes are — for a send that could not be persisted. */
@@ -39,6 +61,12 @@ internal class PendingBlob private constructor(
         } else {
             uploader.upload(file!!, kind, contentType, filename, annotated, configuration)
         }
+
+    companion object {
+        /** Logged, debug logging or not, when an attachment is left out of its report. No file name: it can be personal. */
+        fun unreadableWarning(reportId: String, blob: PendingBlob) =
+            "report $reportId: a ${blob.kind.wire} attachment could not be read and was left out; the rest of the report is sent"
+    }
 }
 
 /**
@@ -168,7 +196,9 @@ internal class FeedbackOutbox(
     /**
      * Persist a report and its pending attachment bytes, for delivery to [destination] and
      * nowhere else. Returns false only when the payload can't be *written* (no disk space,
-     * unwritable directory) — the caller then falls back to a best-effort in-memory send.
+     * unwritable directory) — the caller then falls back to a best-effort in-memory send. An
+     * attachment whose source file can't be read is left out, with a warning, and the rest of the
+     * report is persisted.
      *
      * An entry larger than the whole byte budget is still persisted: refusing it would mean an
      * offline user with one big recording loses the report outright, which is precisely what the
@@ -190,7 +220,13 @@ internal class FeedbackOutbox(
                 if (!blobsDir.mkdirs() && !blobsDir.isDirectory) return false
                 val kept = capped(report, blobs)
                 kept.forEachIndexed { index, blob ->
-                    blob.writeTo(File(blobsDir, "$index.bin"))
+                    if (!blob.writeTo(File(blobsDir, "$index.bin"))) {
+                        // The source file is gone or unreadable. Failing the entry would leave the
+                        // whole report to the in-memory fallback: not durable, and it asked for an
+                        // upload URL for the missing file. Leave this one out; an index gap is fine.
+                        CatchDev.warn(PendingBlob.unreadableWarning(report.reportId, blob))
+                        return@forEachIndexed
+                    }
                     writeAtomically(File(blobsDir, "$index.json"), descriptorJson(index, blob))
                 }
                 writeAtomically(File(directory, DESTINATION), destination.toJson())

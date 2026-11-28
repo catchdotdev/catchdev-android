@@ -174,6 +174,35 @@ class OutboxDestinationTest {
         assertFalse(a == Configuration("ck_account_a", "https://staging.example.com").destination)
     }
 
+    /**
+     * The letter case of the scheme and host doesn't make another endpoint (the Apple SDK's rule):
+     * an app that tidies `HTTPS://API.example.com` in its next release must not strand the reports
+     * queued under the old spelling. The path keeps its case, since a server may tell them apart.
+     */
+    @Test
+    fun theCaseOfTheSchemeAndHostIsNotAnotherEndpoint() {
+        val a = Configuration("ck_account_a", "https://api.example.com").destination
+        assertEquals(a, Configuration("ck_account_a", "HTTPS://API.Example.COM/").destination)
+        assertFalse(
+            Configuration("ck_account_a", "https://api.example.com/Feedback").destination ==
+                Configuration("ck_account_a", "https://api.example.com/feedback").destination,
+        )
+
+        // Queued under one spelling, delivered under the other: even an entry whose
+        // destination.json was written before endpoints were compared this way.
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, emptyList(), accountA.destination))
+        File(entryDir(report.reportId), "destination.json").writeText(
+            JSONObject().put("endpoint", "HTTP://LOCALHOST:${server.port}/").put("keyHash", accountA.destination.keyHash).toString(),
+        )
+        server.enqueue(ok("fb_tidied"))
+
+        val tidied = Configuration("ck_account_a", "http://localhost:${server.port}")
+        assertEquals(listOf(OutboxDelivery.Outcome.Delivered("fb_tidied")), flush(outbox, tidied))
+        assertEquals(0, outbox.count())
+    }
+
     // MARK: - 4. Entries written before destinations existed
 
     /**
@@ -439,6 +468,52 @@ class OutboxDestinationTest {
         assertEquals(bytes.size.toString(), put.getHeader("Content-Length"))
         assertTrue(bytes.contentEquals(put.body.readByteArray()))
         picked.delete()
+    }
+
+    /**
+     * A staged file can be gone by the time Send copies it: a `start()` in another of the app's
+     * processes took a folder it didn't know was in use. That attachment is left out, with a
+     * warning, and the rest of the report is queued and delivered. It used to fail the whole
+     * entry, and the fallback send then asked for an upload URL for a file that wasn't there.
+     */
+    @Test
+    fun aFileThatIsGoneBySendIsLeftOutAndTheRestIsDelivered() {
+        val present = File(root.parentFile, "still-there.txt").apply {
+            parentFile!!.mkdirs()
+            writeBytes(byteArrayOf(5, 6, 7))
+        }
+        val gone = File(root.parentFile, "reaped-by-another-process.txt")
+        val outbox = outbox()
+        val report = report()
+
+        val blobs = listOf(
+            screenshot(),
+            PendingBlob(AttachmentKind.FILE, "text/plain", "gone.txt", annotated = false, file = gone),
+            PendingBlob(AttachmentKind.FILE, "text/plain", "there.txt", annotated = false, file = present),
+        )
+        assertTrue("the report is queued", outbox.enqueue(report, blobs, accountA.destination))
+        assertEquals(2, outbox.entry(report.reportId)!!.blobs.size)
+        assertTrue(warnings().any { it.contains(report.reportId) && it.contains("a file attachment could not be read") })
+
+        for (key in listOf("k1", "k2")) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("{\"uploadUrl\":\"${endpoint()}/put/$key\",\"key\":\"feedback/uploads/$key\"}"))
+            server.enqueue(MockResponse().setResponseCode(200))
+        }
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_1\",\"attachments\":2}"))
+
+        assertEquals(listOf(OutboxDelivery.Outcome.Delivered("fb_1")), flush(outbox, accountA))
+        assertEquals("two uploads and the report: nothing asked for the missing file", 5, server.requestCount)
+        val firstMint = server.takeRequest()
+        server.takeRequest() // its PUT
+        val secondMint = server.takeRequest()
+        server.takeRequest() // its PUT
+        assertEquals("screenshot", JSONObject(firstMint.body.readUtf8()).getString("kind"))
+        assertEquals("there.txt", JSONObject(secondMint.body.readUtf8()).getString("filename"))
+        // Android's org.json writes "/" as "\/".
+        val sent = server.takeRequest().body.readUtf8().replace("\\/", "/")
+        assertTrue(sent.contains("feedback/uploads/k1") && sent.contains("feedback/uploads/k2"))
+        assertFalse(sent.contains("gone.txt"))
+        present.delete()
     }
 
     // MARK: - 9. An upload URL is a credential

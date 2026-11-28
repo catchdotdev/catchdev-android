@@ -83,6 +83,21 @@ class NetworkCaptureTest {
         assertEquals("data:", redact("data:text/plain;base64,U0VDUkVU"))
     }
 
+    /**
+     * All twenty records travel in the report's `meta`, which the backend drops whole above 16 KB,
+     * taking the app's own metadata and the breadcrumbs with it. A record has a bounded size, as
+     * on iOS: the URL at most 300 characters, the method 16.
+     */
+    @Test
+    fun aLongUrlIsCutTo300CharactersAndALongMethodTo16() {
+        CatchDevNetworkCapture.record("m".repeat(40), "https://api.example.com/" + "a".repeat(5_000) + "?token=SECRET", 500)
+
+        val recorded = CatchDevNetworkCapture.snapshot().single()
+        assertEquals("https://api.example.com/" + "a".repeat(300 - 24), recorded.url)
+        assertEquals("M".repeat(16), recorded.method)
+        assertEquals(500, recorded.status)
+    }
+
     @Test
     fun whatIsRecordedIsWhatWasRedacted() {
         CatchDevNetworkCapture.record("post", "https://user:SECRET@api.example.com/login;jsessionid=SECRET?password=SECRET#SECRET", 401)

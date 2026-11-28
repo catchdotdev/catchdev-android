@@ -1,5 +1,6 @@
 package dev.catchdev
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
@@ -18,12 +19,15 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.Editable
+import android.text.InputFilter
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -35,8 +39,11 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 /**
@@ -122,6 +129,17 @@ class ReporterActivity : Activity() {
      */
     private var canLeaveWhileSending = false
 
+    /** Back is refused while a send is under way and not yet in the outbox (see [canLeaveWhileSending]). */
+    private val leavingRefused get() = loading && !canLeaveWhileSending
+
+    /**
+     * The same refusal on Android 13 and later, where [onBackPressed] never runs once the host
+     * turns on predictive back (`android:enableOnBackInvokedCallback`, and the default for apps
+     * that target Android 16). Registered only while leaving is refused, so Back and its system
+     * animation work as usual the rest of the time. See [updateBackGuard].
+     */
+    private var backBlocker: OnBackInvokedCallback? = null
+
     // Snapshot the global toggle ONCE for this reporter instance, so `buildContent` (which
     // builds the lateinit contactField) and `send` (which reads it) can never disagree if a
     // host flips the flag mid-lifecycle — that mismatch would crash on the uninitialized field.
@@ -142,6 +160,7 @@ class ReporterActivity : Activity() {
         rootFrame = FrameLayout(this).apply { setBackgroundColor(theme.bg) }
         rootFrame.addView(buildContent(), FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
+        layOutEdgeToEdge(rootFrame)
 
         originalScreenshot?.let { seedScreenshot(it) }
         refreshAttachments()
@@ -149,13 +168,14 @@ class ReporterActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (loading && !canLeaveWhileSending) return
+        if (leavingRefused) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        updateBackGuard() // isDestroyed is already true here, so this lets go of the callback
         // Delete the staged files on the send thread, so behind any Send that is still copying
         // them into the outbox.
         val context = applicationContext
@@ -187,6 +207,34 @@ class ReporterActivity : Activity() {
 
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * From Android 11 the reporter draws edge to edge and applies the system bars and the
+     * keyboard as its own padding, so Send stays above the keyboard and the top bar below the
+     * status bar. Android 15 forces edge to edge on every app that targets SDK 35, and then
+     * `adjustResize` no longer lifts the content: the keyboard covered Send. Doing it here on
+     * every version from 11 keeps one layout whatever the host targets. Below 11 the window
+     * still fits the system bars and `adjustResize` handles the keyboard.
+     */
+    private fun layOutEdgeToEdge(root: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        window.setDecorFitsSystemWindows(false)
+        @Suppress("DEPRECATION") // ignored from Android 15, where the bars are always clear
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        // Dark status and navigation icons on the light palette, light ones on the dark.
+        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(if (theme.dark) 0 else lightBars, lightBars)
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsets.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+            WindowInsets.CONSUMED
+        }
+        root.requestApplyInsets()
     }
 
     private fun hideKeyboard() {
@@ -296,6 +344,8 @@ class ReporterActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             tag = "catchdev.reporter.message"
             contentDescription = "Description"
+            // The backend refuses a longer message with a 400, and the report would be deleted.
+            filters = arrayOf(InputFilter.LengthFilter(FeedbackReport.MAX_MESSAGE_LENGTH))
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     drafts[reportType] = s?.toString() ?: ""
@@ -892,30 +942,39 @@ class ReporterActivity : Activity() {
         val chosenArea = area
         val excludedSnapshot = excluded.toSet()
         val name = screenName
+        val id = reportId
 
+        // CatchDev keeps the callback below until the delivery ends, minutes after the user may
+        // have tapped Close. It reaches this screen only through a weak reference (the code here
+        // reads no member, so it captures no `this`): a closed reporter, its views and its
+        // full-size screenshots, can be collected while the delivery carries on.
+        val screen = WeakReference(this)
         sendExecutor.execute {
             val saved = CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
                 contactEmail = contact, attachments = blobs, screenName = name,
-                excluded = excludedSnapshot, reportId = reportId,
-            ) { outcome ->
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    when (outcome) {
-                        is OutboxDelivery.Outcome.Delivered ->
-                            showSuccess(outcome.feedbackId.ifEmpty { reportId })
-                        // The report landed; the outbox keeps retrying its attachments.
-                        is OutboxDelivery.Outcome.AttachmentsPending ->
-                            showSuccess(outcome.feedbackId.ifEmpty { reportId })
-                        OutboxDelivery.Outcome.Queued -> showQueued()
-                        is OutboxDelivery.Outcome.Rejected -> {
-                            setLoading(false)
-                            presentError(outcome.error)
-                        }
-                    }
+                excluded = excludedSnapshot, reportId = id,
+            ) { outcome -> screen.get()?.showSendOutcome(outcome) }
+            if (saved) screen.get()?.let { it.runOnUiThread { it.offerToLeaveWhileSending() } }
+        }
+    }
+
+    /** How the send ended, from the delivery thread. Nothing happens once this screen is closing or gone. */
+    private fun showSendOutcome(outcome: OutboxDelivery.Outcome) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            when (outcome) {
+                is OutboxDelivery.Outcome.Delivered ->
+                    showSuccess(outcome.feedbackId.ifEmpty { reportId })
+                // The report landed; the outbox keeps retrying its attachments.
+                is OutboxDelivery.Outcome.AttachmentsPending ->
+                    showSuccess(outcome.feedbackId.ifEmpty { reportId })
+                OutboxDelivery.Outcome.Queued -> showQueued()
+                is OutboxDelivery.Outcome.Rejected -> {
+                    setLoading(false)
+                    presentError(outcome.error)
                 }
             }
-            if (saved) runOnUiThread { offerToLeaveWhileSending() }
         }
     }
 
@@ -923,6 +982,30 @@ class ReporterActivity : Activity() {
         loading = value
         canLeaveWhileSending = false
         if (value) showSendingOverlay() else removeOverlay()
+        updateBackGuard()
+    }
+
+    /** Hold or release the predictive-back refusal to match [leavingRefused]; see [backBlocker]. */
+    private fun updateBackGuard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            blockBack(leavingRefused && !isFinishing && !isDestroyed)
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU) // called only from updateBackGuard's version check
+    private fun blockBack(block: Boolean) {
+        val registered = backBlocker
+        if (block && registered == null) {
+            // Does nothing, which is the point: Back is swallowed. An app that hasn't opted in to
+            // predictive back has the platform log a warning and ignore this; onBackPressed
+            // refuses for it instead.
+            val callback = OnBackInvokedCallback {}
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            backBlocker = callback
+        } else if (!block && registered != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(registered)
+            backBlocker = null
+        }
     }
 
     /**
@@ -932,6 +1015,7 @@ class ReporterActivity : Activity() {
     private fun offerToLeaveWhileSending() {
         if (!loading || isFinishing || isDestroyed) return // the outcome got here first
         canLeaveWhileSending = true
+        updateBackGuard()
         for (tag in listOf(SENDING_HINT_TAG, SENDING_CLOSE_TAG)) {
             rootFrame.findViewWithTag<View>(tag)?.visibility = View.VISIBLE
         }
@@ -1025,9 +1109,15 @@ class ReporterActivity : Activity() {
      *  if connectivity can't be read, so we never wrongly tell an online user they're offline). */
     private fun isOffline(): Boolean {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return true
-        val caps = cm.getNetworkCapabilities(network) ?: return true
-        return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return try {
+            val network = cm.activeNetwork ?: return true
+            val caps = cm.getNetworkCapabilities(network) ?: return true
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (e: SecurityException) {
+            // The host removed ACCESS_NETWORK_STATE, which the SDK supports (queued reports then
+            // go out on the next start()). Unknown, which isn't offline.
+            false
+        }
     }
 
     /**
@@ -1045,6 +1135,7 @@ class ReporterActivity : Activity() {
     ) {
         removeOverlay()
         loading = false
+        updateBackGuard()
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER

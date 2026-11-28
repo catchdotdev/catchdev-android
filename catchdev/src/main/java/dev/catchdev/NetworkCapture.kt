@@ -12,6 +12,14 @@ package dev.catchdev
 internal object CatchDevNetworkCapture {
     private const val CAPACITY = 20
 
+    /**
+     * The longest method and URL kept. The host passes both in, and all twenty records travel in
+     * the report's `meta` field, which the backend drops whole above 16 KB: without a bound, a few
+     * long URLs would cost the report its breadcrumbs and the app's own metadata. Same as iOS.
+     */
+    internal const val MAX_METHOD_LENGTH = 16
+    internal const val MAX_URL_LENGTH = 300
+
     /** `scheme://authority/path`, or `//authority/path`. A backslash ends the authority too. */
     private val HIERARCHICAL = Regex("""^(?:([A-Za-z][A-Za-z0-9+.\-]*):)?//([^/\\]*)(.*)$""", RegexOption.DOT_MATCHES_ALL)
     private val OPAQUE = Regex("""^[A-Za-z][A-Za-z0-9+.\-]*:""")
@@ -25,7 +33,7 @@ internal object CatchDevNetworkCapture {
 
     fun record(method: String, url: String, status: Int) {
         synchronized(lock) {
-            records.addLast(FailedRequest(method.uppercase(), redact(url), status))
+            records.addLast(FailedRequest(method.uppercase().take(MAX_METHOD_LENGTH), redact(url).take(MAX_URL_LENGTH), status))
             while (records.size > CAPACITY) records.removeFirst()
         }
     }

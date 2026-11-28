@@ -127,14 +127,17 @@ class AttachmentStagingTest {
     }
 
     /**
-     * A process that dies with a reporter open leaves that reporter's files behind. The next
-     * `start()` removes them — but never the files of a reporter that is open right now.
+     * A process that dies with a reporter open leaves that reporter's files behind. A `start()`
+     * once they are a day old removes them — but never the files of a reporter that is open right
+     * now, however old.
      */
     @Test
     fun whatADeadReporterLeftIsReapedAndAnOpenOnesFilesAreNot() {
         val abandoned = AttachmentStaging.newFile(context, "reporter-of-a-dead-process").apply { writeBytes(byteArrayOf(1)) }
         AttachmentStaging.opened("reporter-open-now")
         val inUse = AttachmentStaging.newFile(context, "reporter-open-now").apply { writeBytes(byteArrayOf(2)) }
+        untouchedFor(abandoned.parentFile!!, hours = 25)
+        untouchedFor(inUse.parentFile!!, hours = 25)
 
         AttachmentStaging.reap(context)
 
@@ -146,10 +149,39 @@ class AttachmentStagingTest {
         assertFalse(inUse.exists())
     }
 
+    /**
+     * Apps call `start()` in `Application.onCreate`, which runs in every one of their processes,
+     * and a process knows only its own open reporters. So a secondary process starting up must
+     * leave a recent folder alone: it can belong to a reporter open in the main process, whose
+     * Send would then find its files gone. A folder is as recent as the newest file in it.
+     */
+    @Test
+    fun aFolderTouchedInTheLastDayIsKeptThoughNoReporterHereHasItOpen() {
+        val anotherProcesses = AttachmentStaging.newFile(context, "reporter-in-the-main-process").apply { writeBytes(byteArrayOf(1)) }
+        untouchedFor(anotherProcesses.parentFile!!, hours = 23)
+        val older = AttachmentStaging.newFile(context, "reporter-attaching-slowly").apply { writeBytes(byteArrayOf(2)) }
+        val newest = AttachmentStaging.newFile(context, "reporter-attaching-slowly").apply { writeBytes(byteArrayOf(3)) }
+        untouchedFor(older.parentFile!!, hours = 30)
+        newest.setLastModified(System.currentTimeMillis() - HOUR_MS)
+
+        AttachmentStaging.reap(context)
+
+        assertTrue(anotherProcesses.exists())
+        assertTrue(older.exists())
+        assertTrue(newest.exists())
+    }
+
     @Test
     fun reapingWithNothingStagedDoesNothing() {
         AttachmentStaging.reap(context) // no staging folder at all: must not throw
         assertFalse(AttachmentStaging.root(context).exists())
+    }
+
+    /** Make a folder, and everything in it, look last touched [hours] ago. */
+    private fun untouchedFor(folder: File, hours: Int) {
+        val time = System.currentTimeMillis() - hours * HOUR_MS
+        folder.listFiles()?.forEach { it.setLastModified(time) }
+        folder.setLastModified(time)
     }
 
     /** Zero bytes for as long as anyone keeps reading. */
@@ -166,5 +198,9 @@ class AttachmentStagingTest {
             served += len
             return len
         }
+    }
+
+    private companion object {
+        const val HOUR_MS = 60L * 60 * 1000
     }
 }

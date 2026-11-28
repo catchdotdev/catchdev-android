@@ -11,6 +11,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 
 /**
  * Wire-contract coverage for the redesigned reporter's new fields: multipart encoding,
@@ -133,6 +134,23 @@ class ReporterWireTest {
         assertEquals("the upload host never sees the access key", null, put.getHeader("x-access-token"))
         assertTrue(bytes.contentEquals(put.body.readByteArray()))
         file.delete()
+        server.shutdown()
+    }
+
+    /** The file is opened before an upload URL is asked for, so one that is gone mints nothing. */
+    @Test
+    fun uploaderAsksForNoUploadUrlForAFileThatIsGone() {
+        val server = MockWebServer()
+        server.start()
+        val config = Configuration("k", server.url("/").toString().trimEnd('/'))
+        val gone = File(System.getProperty("java.io.tmpdir"), "catchdev-gone-${System.nanoTime()}.txt")
+
+        try {
+            AttachmentUploader().upload(gone, AttachmentKind.FILE, "text/plain", "gone.txt", false, config)
+            fail("a file that isn't there can't be uploaded")
+        } catch (e: IOException) {
+            assertEquals(0, server.requestCount)
+        }
         server.shutdown()
     }
 

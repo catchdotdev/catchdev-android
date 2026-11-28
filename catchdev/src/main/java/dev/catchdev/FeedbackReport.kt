@@ -9,7 +9,13 @@ import java.util.TimeZone
 import java.util.UUID
 
 /** The payload for one feedback submission. Mirrors the multipart fields of the backend. */
-internal class FeedbackReport(val message: String) {
+internal class FeedbackReport(message: String) {
+    /**
+     * Cut to [MAX_MESSAGE_LENGTH] here, where every report is built (a new one, or one read back
+     * from the outbox), so no caller can send more than the backend takes.
+     */
+    val message: String = capMessage(message)
+
     var type: ReportType = ReportType.FEEDBACK
     var severity: Severity? = null
     var area: String? = null
@@ -132,6 +138,22 @@ internal class FeedbackReport(val message: String) {
     }
 
     companion object {
+        /**
+         * The longest `message` the backend takes. It answers a longer one with a 400, which is
+         * permanent, so the report would be deleted instead of delivered.
+         */
+        const val MAX_MESSAGE_LENGTH = 5_000
+
+        /**
+         * [text] cut to [MAX_MESSAGE_LENGTH] UTF-16 units, which is how the backend counts, and
+         * never between the two halves of a surrogate pair: half an emoji goes out as `?`.
+         */
+        fun capMessage(text: String): String {
+            if (text.length <= MAX_MESSAGE_LENGTH) return text
+            val end = if (Character.isHighSurrogate(text[MAX_MESSAGE_LENGTH - 1])) MAX_MESSAGE_LENGTH - 1 else MAX_MESSAGE_LENGTH
+            return text.substring(0, end)
+        }
+
         /** Rebuild a report persisted by [toJson]; null when the payload is unusable. */
         fun fromJson(json: JSONObject): FeedbackReport? {
             val message = json.stringOrNull("message") ?: return null

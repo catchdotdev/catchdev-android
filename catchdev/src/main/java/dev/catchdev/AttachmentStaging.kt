@@ -17,6 +17,14 @@ import java.util.UUID
 internal object AttachmentStaging {
     private const val DIRECTORY = "catchdev/staging"
 
+    /**
+     * How long a folder must sit untouched before `start()` may take it. Apps call `start()` in
+     * `Application.onCreate`, which runs in every process of a multi-process app, and [open] only
+     * knows the reporters of its own process: a secondary process starting up must not delete
+     * what a reporter open in the main process has staged.
+     */
+    const val ABANDONED_AFTER_MS = 24L * 60 * 60 * 1000
+
     /** Reporters open in this process, whose folders are therefore in use. */
     private val open = mutableSetOf<String>()
 
@@ -43,14 +51,29 @@ internal object AttachmentStaging {
         return File(folder, UUID.randomUUID().toString())
     }
 
-    /** Delete what reporters that are no longer open left behind. Blocking disk IO; never throws. */
-    fun reap(context: Context) {
+    /**
+     * Delete what reporters that are no longer open left behind: every folder untouched for
+     * [minAgeMs] that no reporter in this process has open. [CatchDev.reset] passes 0, so a
+     * sign-out takes them all. Blocking disk IO; never throws.
+     */
+    fun reap(context: Context, minAgeMs: Long = ABANDONED_AFTER_MS) {
         val folders = runCatching { root(context).listFiles() }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
         for (folder in folders) {
             if (synchronized(open) { folder.name in open }) continue
+            if (minAgeMs > 0 && now - lastTouched(folder) < minAgeMs) continue
             runCatching { folder.deleteRecursively() }
         }
     }
+
+    /**
+     * The newest modification time of a folder and the files in it. Adding or removing a file
+     * changes the folder's own time; writing into one changes only the file's. A time that can't
+     * be read counts as now: deleting a reporter's files is the worse mistake.
+     */
+    private fun lastTouched(folder: File): Long =
+        runCatching { (folder.listFiles().orEmpty().map { it.lastModified() } + folder.lastModified()).max() }
+            .getOrDefault(System.currentTimeMillis())
 
     /**
      * Copy [input] into [target] through a small buffer. Returns false, and leaves no file, when

@@ -30,8 +30,10 @@ jobs:
       fail-fast: false
       matrix:
         # 24 is minSdk (Android 7, whose screenshot path differs); 30 was the
-        # only level until Nov 2026.
-        api-level: [24, 30]
+        # only level until Nov 2026. 35 is Android 15, which draws the test APK
+        # (targetSdk 35) edge to edge: the reporter's own handling of the keyboard
+        # and system bars is what keeps Send reachable there.
+        api-level: [24, 30, 35]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

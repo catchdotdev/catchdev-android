@@ -3,7 +3,11 @@ package dev.catchdev
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Build
+import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.NumberPicker
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -24,11 +28,13 @@ import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import org.hamcrest.Matcher
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.hamcrest.CoreMatchers.containsString
 import org.hamcrest.CoreMatchers.equalTo
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -300,6 +306,49 @@ class ReporterActivityTest {
         CatchDev.isContactFieldEnabled = true
         ActivityScenario.launch(ReporterActivity::class.java).use {
             tag("catchdev.reporter.contact").perform(scrollTo()).check(matches(isDisplayed()))
+        }
+    }
+
+    /**
+     * Regression: Android 15 draws an app that targets SDK 35 edge to edge, and then
+     * adjustResize no longer lifts the content, so the keyboard covered Send. The reporter now
+     * applies the keyboard and system bars itself from Android 11, which this checks.
+     */
+    @Test
+    fun sendStaysAboveTheKeyboardAndContentBelowTheStatusBar() {
+        assumeTrue("edge to edge starts at Android 11", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").perform(click(), typeText("Typing a note"))
+            var shown = false
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            while (!shown && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity {
+                    shown = it.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+                }
+                if (!shown) SystemClock.sleep(100)
+            }
+            assertTrue("the soft keyboard never showed", shown)
+            // Let the keyboard's animation and the relayout finish.
+            SystemClock.sleep(1_000)
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val insets = decor.rootWindowInsets
+                val keyboardTop = decor.height - insets.getInsets(WindowInsets.Type.ime()).bottom
+                val send = decor.findViewWithTag<View>("catchdev.reporter.send")
+                val sendAt = IntArray(2).also { send.getLocationInWindow(it) }
+                assertTrue(
+                    "Send (bottom ${sendAt[1] + send.height}) is under the keyboard (top $keyboardTop)",
+                    sendAt[1] + send.height <= keyboardTop,
+                )
+                val statusBar = insets.getInsets(WindowInsets.Type.statusBars()).top
+                val content = (activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup).getChildAt(0)
+                val contentAt = IntArray(2).also { content.getLocationInWindow(it) }
+                assertTrue(
+                    "the reporter (top ${contentAt[1]}) is under the status bar (bottom $statusBar)",
+                    contentAt[1] >= statusBar,
+                )
+            }
         }
     }
 
