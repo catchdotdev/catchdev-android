@@ -52,4 +52,6 @@ jobs:
           api-level: ${{ matrix.api-level }}
           target: google_apis
           arch: x86_64
-          script: ./gradlew :catchdev:connectedCheck
+          # The library's own tests, then the example app's: the SDK used from an app,
+          # in a build R8 has shrunk the way a customer's release build is.
+          script: ./gradlew :catchdev:connectedCheck :example:connectedMinifiedAndroidTest

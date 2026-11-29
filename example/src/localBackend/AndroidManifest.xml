@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Merged into the debug and minified builds only (see build.gradle.kts): lets the app reach a
+     Catch backend on the developer's own machine over plain http. Android refuses cleartext
+     traffic otherwise, whatever the SDK allows. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/local_backend_network" />
+</manifest>

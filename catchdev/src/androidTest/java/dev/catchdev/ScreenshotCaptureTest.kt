@@ -1,9 +1,13 @@
 package dev.catchdev
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.test.core.app.ActivityScenario
@@ -11,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.scrollTo
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -21,10 +26,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.CoreMatchers.equalTo
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -52,6 +59,7 @@ class ScreenshotCaptureTest {
     @After
     fun tearDown() {
         CatchDev.isDebugLoggingEnabled = false
+        CatchDev.isScreenshotAttachmentEnabled = true
     }
 
     @Test
@@ -89,6 +97,129 @@ class ScreenshotCaptureTest {
             }
 
             tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
+    /**
+     * `isScreenshotAttachmentEnabled = false`, for an app that never wants its screens captured:
+     * the same host screen, the same call, and the reporter opens with nothing attached because
+     * nothing was captured. The Screenshot tool has nothing to open either.
+     */
+    @Test
+    fun withScreenshotsTurnedOffNothingIsCapturedOrAttached() {
+        CatchDev.isScreenshotAttachmentEnabled = false
+        ActivityScenario.launch(CaptureHostActivity::class.java).use {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync() // the host has drawn
+
+            CatchDev.presentReporter()
+
+            waitForTag("catchdev.reporter.message")
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+            assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+
+            tag("catchdev.reporter.tool.screenshot").perform(scrollTo(), click())
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            tag("catchdev.annotate.done").check(doesNotExist())
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+
+            tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
+    /**
+     * A screen the host marked `FLAG_SECURE` (a password, a card number) is never captured: the
+     * reporter opens from it with nothing attached. Nothing else would stop the capture on a
+     * device: the flag blocks other apps' screenshots, not an app's copy of its own window.
+     */
+    @Test
+    fun aScreenTheHostMarkedSecureIsNotCaptured() {
+        val secureScreen = Intent(ApplicationProvider.getApplicationContext(), CaptureHostActivity::class.java)
+            .putExtra(CaptureHostActivity.EXTRA_SECURE, true)
+        ActivityScenario.launch<CaptureHostActivity>(secureScreen).use {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync() // the host has drawn
+
+            CatchDev.presentReporter()
+
+            waitForTag("catchdev.reporter.message")
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+            assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+            tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
+    /**
+     * One reporter at a time. A second shake, or a second tap on the host's own button, while
+     * the reporter is opening or open does nothing; once it is closed, the next one opens.
+     */
+    @Test
+    fun aSecondRequestWhileTheReporterIsOpenDoesNotOpenAnother() {
+        countingReportersOpened { opened ->
+            ActivityScenario.launch(CaptureHostActivity::class.java).use {
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+                CatchDev.presentReporter()
+                CatchDev.presentReporter() // straight after, before the first has opened
+                waitForTag("catchdev.reporter.message")
+                CatchDev.presentReporter() // and again once it is open
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals("reporters opened", 1, opened.get())
+
+                tag("catchdev.reporter.cancel").perform(click())
+                // Closing is not instant, and a request made before it is done is ignored too.
+                val deadline = System.currentTimeMillis() + 10_000
+                while (opened.get() < 2 && System.currentTimeMillis() < deadline) {
+                    CatchDev.presentReporter()
+                    Thread.sleep(100)
+                }
+                waitForTag("catchdev.reporter.message")
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals("after the first was closed, one more", 2, opened.get())
+                tag("catchdev.reporter.cancel").perform(click())
+            }
+        }
+    }
+
+    /** `presentReporter()` in an app that never called `start` opens nothing, and breaks nothing. */
+    @Test
+    fun beforeTheSdkIsStartedARequestForTheReporterIsIgnored() {
+        CatchDev.stopForTesting()
+        countingReportersOpened { opened ->
+            ActivityScenario.launch(CaptureHostActivity::class.java).use {
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+                CatchDev.presentReporter()
+
+                // A reporter would be on its way by now, behind a capture that takes a moment.
+                // There is nothing to wait for when none is coming, so watch for a while.
+                val watchUntil = System.currentTimeMillis() + 3_000
+                while (opened.get() == 0 && System.currentTimeMillis() < watchUntil) Thread.sleep(100)
+                assertEquals("reporters opened", 0, opened.get())
+                assertNull("nothing was captured either", ScreenshotCapturer.lastCaptureMethod)
+                tag("catchdev.reporter.message").check(doesNotExist())
+            }
+        }
+    }
+
+    /** Runs [block] with a count of the reporter screens created while it runs. */
+    private fun countingReportersOpened(block: (AtomicInteger) -> Unit) {
+        val opened = AtomicInteger()
+        val counter = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is ReporterActivity) opened.incrementAndGet()
+            }
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        application.registerActivityLifecycleCallbacks(counter)
+        try {
+            block(opened)
+        } finally {
+            application.unregisterActivityLifecycleCallbacks(counter)
         }
     }
 

@@ -3,8 +3,11 @@ package dev.catchdev
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -13,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.FailureHandler
 import androidx.test.espresso.UiController
 import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
@@ -43,6 +47,8 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -69,8 +75,9 @@ class ReporterActivityTest {
 
     @After
     fun tearDown() {
-        server.shutdown()
-        CatchDev.isContactFieldEnabled = false // reset the global toggle between tests
+        runCatching { server.shutdown() } // one test shuts it down itself
+        CatchDev.isContactFieldEnabled = false // reset the global toggles between tests
+        CatchDev.areas = CatchDev.DEFAULT_AREAS
         CatchDev.setOnFeedbackSentListener(null)
     }
 
@@ -147,6 +154,30 @@ class ReporterActivityTest {
             val request = server.takeRequest(1, TimeUnit.SECONDS)
             assertNotNull(request)
             assertTrue(request!!.body.readUtf8().contains("name=\"message\"\r\n\r\nSlow link"))
+        }
+    }
+
+    /**
+     * The device's own Back does the same, pressed for real: the key event goes through the
+     * window as a person's would, not through a call to the reporter.
+     */
+    @Test
+    fun theBackKeyLeavesTheSendingScreenOnceTheReportIsSaved() {
+        val heard = listenForOutcomes()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_slow\"}").setHeadersDelay(3, TimeUnit.SECONDS),
+        )
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").perform(typeText("Slow link, and Back"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            val close = "catchdev.reporter.sending.close"
+            awaitOnActivity(scenario) { it.window.decorView.findViewWithTag<View>(close)?.visibility == View.VISIBLE }
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertFinishes(scenario)
+
+            awaitOutcomes(heard, 1)
+            assertEquals("the delivery finished without its screen", Triple(true, "fb_slow", null), heard.single())
         }
     }
 
@@ -352,9 +383,238 @@ class ReporterActivityTest {
         }
     }
 
+    // MARK: - When a send does not succeed
+
+    /**
+     * The backend is there and failing. That is not for the user to sort out: the reporter says
+     * the report is saved, the host hears nothing yet, and the next time the app comes to the
+     * foreground the same report goes out.
+     */
+    @Test
+    fun aServerErrorSavesTheReportAndTheNextForegroundDeliversIt() {
+        val heard = listenForOutcomes()
+        server.enqueue(MockResponse().setResponseCode(503))
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").perform(typeText("The server is having a bad day"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            waitForTag("catchdev.reporter.queued.done")
+            onView(withText("Saved for later")).check(matches(isDisplayed()))
+            // It says which it was: this device is online or it is not, and only one is true.
+            val why = if (deviceIsOnline()) {
+                "We couldn’t reach the server just now — we’ll retry automatically."
+            } else {
+                "You’re offline — we’ll send it when you’re back online."
+            }
+            onView(withText(why)).check(matches(isDisplayed()))
+            tag("catchdev.reporter.queued.done").perform(click())
+            assertFinishes(scenario)
+        }
+        val refused = server.takeRequest(5, TimeUnit.SECONDS)
+        assertNotNull(refused)
+        assertEquals("one report waiting on the device", 1, queuedReports().size)
+        assertEquals("saved is neither delivered nor failed", emptyList<Any>(), heard.toList())
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_later\"}"))
+        ActivityScenario.launch(CaptureHostActivity::class.java).use {
+            awaitOutcomes(heard, 1)
+            assertEquals(Triple(true, "fb_later", null), heard.single())
+        }
+        val delivered = server.takeRequest(5, TimeUnit.SECONDS)
+        assertNotNull(delivered)
+        assertEquals(
+            "the retry is the same report, so the backend can tell",
+            field(refused!!.body.readUtf8(), "reportId"),
+            field(delivered!!.body.readUtf8(), "reportId"),
+        )
+        assertEquals(0, queuedReports().size)
+    }
+
+    /** No server at all, as with no network: Send still ends well, with the report on the device. */
+    @Test
+    fun withNoServerToReachSendEndsAsSavedForLater() {
+        server.shutdown()
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.message").perform(typeText("Sent from a tunnel"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            waitForTag("catchdev.reporter.queued.done", timeoutMs = 30_000)
+            onView(withText("Saved for later")).check(matches(isDisplayed()))
+            val saved = queuedReports().single()
+            assertTrue(File(saved, FeedbackOutbox.REPORT).readText().contains("Sent from a tunnel"))
+        }
+    }
+
+    /**
+     * A key the backend refuses is the developer's mistake, and final: the user is told so, in
+     * the words the docs quote, and keeps the reporter and what they typed. Sending again is
+     * the same report, not a second one.
+     */
+    @Test
+    fun aRejectedKeyShowsTheSetupMessageAndSendingAgainIsTheSameReport() {
+        val heard = listenForOutcomes()
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_second_try\"}"))
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.message").perform(typeText("Is this thing on"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            waitForDialogText("Feedback isn’t set up correctly for this app. Please contact the developer.")
+            onView(withText("Couldn’t send report")).inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withText("OK")).inRoot(isDialog()).perform(click())
+            tag("catchdev.reporter.message").check(matches(isDisplayed())).check(matches(withText("Is this thing on")))
+            tag("catchdev.reporter.sending").check(doesNotExist())
+
+            awaitOutcomes(heard, 1)
+            val (success, feedbackId, error) = heard.single()
+            assertTrue("the host hears a failure", !success)
+            assertNull(feedbackId)
+            assertEquals(401, (error as? CatchDevError.Server)?.status)
+            assertEquals("a refused report is not kept to be retried", 0, queuedReports().size)
+
+            tag("catchdev.reporter.send").perform(click())
+            waitForTag("catchdev.reporter.success.done")
+            val first = server.takeRequest(5, TimeUnit.SECONDS)
+            val second = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(second)
+            assertEquals(field(first!!.body.readUtf8(), "reportId"), field(second!!.body.readUtf8(), "reportId"))
+        }
+    }
+
+    /** Any other final refusal (here a 400) has no advice to give, and says so plainly. */
+    @Test
+    fun aReportTheServerRefusesSaysSomethingWentWrong() {
+        server.enqueue(MockResponse().setResponseCode(400))
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.message").perform(typeText("Refused"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            waitForDialogText("Something went wrong. Please try again.")
+            onView(withText("Couldn’t send report")).inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withText("OK")).inRoot(isDialog()).perform(click())
+            tag("catchdev.reporter.message").check(matches(isDisplayed())).check(matches(withText("Refused")))
+        }
+    }
+
+    // MARK: - What the user took out, and what the host put in
+
+    /**
+     * The ✕ on the screenshot means "don't send this". After it, Send asks for no upload and the
+     * report lists no attachment.
+     */
+    @Test
+    fun aScreenshotTheUserRemovedIsNeitherUploadedNorListed() {
+        CatchDev.setPendingScreenshotForTesting(
+            Bitmap.createBitmap(200, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.LTGRAY) },
+        )
+        // Two answers though one request is expected: a second request is then counted below,
+        // where it would otherwise wait for an answer that never comes.
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_text_only\"}")) }
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.attachment.remove.0").perform(scrollTo(), click())
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+            tag("catchdev.reporter.message").perform(scrollTo(), typeText("Without the picture"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+
+            waitForTag("catchdev.reporter.success.done")
+            assertEquals("the report and nothing else: no upload was asked for", 1, server.requestCount)
+            val request = server.takeRequest(5, TimeUnit.SECONDS)
+            assertEquals("/api/v1/feedback/report", request!!.path)
+            assertNull(field(request.body.readUtf8(), "attachments"))
+        }
+    }
+
+    /** `CatchDev.areas`: the host's own list, in its order, without its blank entries. */
+    @Test
+    fun theHostsOwnAreasAreOfferedInItsOrderAndTheChosenOneIsSent() {
+        CatchDev.areas = listOf("Checkout", " ", "Search", "")
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_area\"}"))
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.area").perform(scrollTo(), click())
+            dialogTag("catchdev.reporter.area.wheel").check { view, notFound ->
+                if (view == null) throw notFound
+                assertEquals(listOf("None", "Checkout", "Search"), (view as NumberPicker).displayedValues.toList())
+            }
+            spinAreaWheelTo(2)
+            dialogTag("catchdev.reporter.area.done").perform(click())
+            tag("catchdev.reporter.area").check(matches(withText("Search")))
+
+            tag("catchdev.reporter.message").perform(scrollTo(), typeText("Results are out of order"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+            val request = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(request)
+            assertEquals("Search", field(request!!.body.readUtf8(), "area"))
+        }
+    }
+
+    @Test
+    fun anEmptyAreaListLeavesTheAreaFieldOut() {
+        CatchDev.areas = emptyList()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_no_area\"}"))
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            tag("catchdev.reporter.area").check(doesNotExist())
+
+            tag("catchdev.reporter.message").perform(typeText("Nothing to choose from"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+            val request = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(request)
+            assertNull(field(request!!.body.readUtf8(), "area"))
+        }
+    }
+
     // MARK: - Helpers
 
     private fun tag(value: String) = onView(withTagValue(equalTo(value as Any)))
+
+    /** (success, feedbackId, error) as handed to the host's listener, in the order it heard them. */
+    private fun listenForOutcomes(): CopyOnWriteArrayList<Triple<Boolean, String?, Throwable?>> {
+        val heard = CopyOnWriteArrayList<Triple<Boolean, String?, Throwable?>>()
+        CatchDev.setOnFeedbackSentListener { success, feedbackId, error -> heard += Triple(success, feedbackId, error) }
+        return heard
+    }
+
+    private fun awaitOutcomes(heard: List<*>, count: Int, timeoutMs: Long = 15_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (heard.size < count && System.currentTimeMillis() < deadline) Thread.sleep(50)
+        assertEquals("what the host's listener heard: $heard", count, heard.size)
+    }
+
+    /** One text field of a multipart report, or null when the report has no such field. */
+    private fun field(body: String, name: String): String? {
+        val marker = "name=\"$name\"\r\n\r\n"
+        if (!body.contains(marker)) return null
+        return body.substringAfter(marker).substringBefore("\r\n")
+    }
+
+    /** The reports waiting on the device, as the folders the outbox keeps them in. */
+    private fun queuedReports(): List<File> =
+        FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext())
+            .listFiles { folder -> File(folder, FeedbackOutbox.REPORT).isFile }
+            .orEmpty()
+            .toList()
+
+    private fun deviceIsOnline(): Boolean {
+        val manager = ApplicationProvider.getApplicationContext<Context>().getSystemService(ConnectivityManager::class.java)
+        val network = manager.activeNetwork ?: return false
+        return manager.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }
+
+    /** The failure dialogs come up from a background thread's answer, so wait for them. */
+    private fun waitForDialogText(text: String, timeoutMs: Long = 15_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                // Quietly: Espresso otherwise saves the view hierarchy for each look that fails.
+                onView(withText(text)).inRoot(isDialog())
+                    .withFailureHandler(FailureHandler { error, _ -> throw error })
+                    .check(matches(isDisplayed()))
+                return
+            } catch (_: Throwable) {
+                Thread.sleep(100)
+            }
+        }
+        onView(withText(text)).inRoot(isDialog()).check(matches(isDisplayed()))
+    }
 
     /**
      * The area picker is a bottom-anchored [android.app.Dialog], so its views live in a dialog

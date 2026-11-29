@@ -3,19 +3,27 @@ package dev.catchdev
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Ignore
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.net.CookieHandler
+import java.net.CookieManager
+import java.net.CookiePolicy
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 /**
  * The transport rules ([Http]) on a real Android runtime. The unit tests cover them on the JVM,
@@ -73,6 +81,33 @@ class TransportTest {
     }
 
     /**
+     * An app can give its whole process a cookie store (`CookieHandler.setDefault`), and
+     * `HttpURLConnection` then uses it for every connection, the SDK's included. A cookie an
+     * answer sets must not go back with the SDK's next request, nor stay in the app's store.
+     */
+    @Ignore("Fails: with a default CookieHandler in the process, the cookie an answer set goes back on the next request")
+    @Test
+    fun aCookieAnAnswerSetsIsNeitherKeptNorSentBack() {
+        val apps = CookieHandler.getDefault()
+        val store = CookieManager(null, CookiePolicy.ACCEPT_ALL)
+        CookieHandler.setDefault(store)
+        try {
+            server.enqueue(MockResponse().setBody("{}").addHeader("Set-Cookie", "session=abc123; Path=/"))
+            server.enqueue(MockResponse().setBody("{}"))
+            val headers = mapOf("x-access-token" to "ck_test_key")
+
+            Http().post("http://127.0.0.1:${server.port}/api/v1/feedback/upload-url", headers, "{}".toByteArray())
+            Http().post("http://127.0.0.1:${server.port}/api/v1/feedback/report", headers, "{}".toByteArray())
+
+            server.takeRequest()
+            assertNull("the second request carried the cookie", server.takeRequest().getHeader("Cookie"))
+            assertEquals("cookies left in the app's store", emptyList<Any>(), store.cookieStore.cookies)
+        } finally {
+            CookieHandler.setDefault(apps)
+        }
+    }
+
+    /**
      * A peer that accepts the connection and never reads. `HttpURLConnection` offers no write
      * timeout, so without the watchdog this upload blocks for as long as the peer stays connected.
      */
@@ -101,6 +136,48 @@ class TransportTest {
             acceptor.join(1_000)
         }
     }
+
+    // MARK: - An answer is bounded too
+
+    @Test(timeout = 60_000)
+    fun aServerThatNeverAnswersTimesOut() {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val started = System.nanoTime()
+        try {
+            Http(readTimeoutMs = 300).post("http://127.0.0.1:${server.port}/x", key, "{}".toByteArray())
+            fail("expected a timeout")
+        } catch (e: CatchDevError.Transport) {
+            assertTrue("was ${e.error}", e.error is SocketTimeoutException)
+        }
+        assertTrue("took ${elapsedMs(started)} ms", elapsedMs(started) < 10_000)
+    }
+
+    /** Each read arrives in time, so the read timeout never fires: the answer just never ends. */
+    @Test(timeout = 60_000)
+    fun anAnswerThatDripsForeverIsAbandoned() {
+        server.enqueue(MockResponse().setBody("x".repeat(10_000)).throttleBody(1, 100, TimeUnit.MILLISECONDS))
+        val started = System.nanoTime()
+        try {
+            Http(stallTimeoutMs = 500).post("http://127.0.0.1:${server.port}/x", key, "{}".toByteArray())
+            fail("expected the answer to be abandoned")
+        } catch (e: CatchDevError.Transport) {
+            assertEquals("Network error: the answer did not finish within 500 ms", e.message)
+        }
+        assertTrue("took ${elapsedMs(started)} ms", elapsedMs(started) < 5_000)
+    }
+
+    @Test
+    fun anAnswerIsReadOnlyUpToTheLimit() {
+        server.enqueue(MockResponse().setBody("x".repeat(Http.MAX_RESPONSE_BYTES * 4)))
+
+        val response = Http().post("http://127.0.0.1:${server.port}/x", key, "{}".toByteArray())
+
+        assertEquals(Http.MAX_RESPONSE_BYTES, response.body.length)
+    }
+
+    private val key = mapOf("x-access-token" to "ck_test_key")
+
+    private fun elapsedMs(startedNanos: Long) = (System.nanoTime() - startedNanos) / 1_000_000
 
     /** [remaining] zero bytes, made as they are read: a big upload without a big array. */
     private class Zeros(private var remaining: Long) : InputStream() {

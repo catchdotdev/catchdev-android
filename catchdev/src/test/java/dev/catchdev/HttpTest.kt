@@ -6,12 +6,17 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Ignore
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.InputStream
+import java.net.CookieHandler
+import java.net.CookieManager
+import java.net.CookiePolicy
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -145,6 +150,35 @@ class HttpTest {
             assertEquals(307, e.status)
         }
         assertEquals(0, elsewhere.requestCount)
+    }
+
+    // MARK: - No cookies
+
+    /**
+     * A host app can give the whole process a cookie store (`CookieHandler.setDefault`), and
+     * `HttpURLConnection` then uses it for every connection, the SDK's included. The SDK's
+     * requests carry the access key and nothing else: a cookie an answer sets must not go back
+     * with the next request, and must not be left in the host's store either.
+     */
+    @Ignore("Fails: with a default CookieHandler in the process, the cookie an answer set goes back on the next request")
+    @Test
+    fun aCookieAnAnswerSetsIsNeitherKeptNorSentBack() {
+        val hosts = CookieHandler.getDefault()
+        val store = CookieManager(null, CookiePolicy.ACCEPT_ALL)
+        CookieHandler.setDefault(store)
+        try {
+            server.enqueue(MockResponse().setBody("{}").addHeader("Set-Cookie", "session=abc123; Path=/"))
+            server.enqueue(MockResponse().setBody("{}"))
+
+            Http().post(url("/api/v1/feedback/upload-url"), key, "{}".toByteArray())
+            Http().post(url("/api/v1/feedback/report"), key, "{}".toByteArray())
+
+            server.takeRequest()
+            assertNull("the second request carried the cookie", server.takeRequest().getHeader("Cookie"))
+            assertEquals("cookies left in the host's store", emptyList<Any>(), store.cookieStore.cookies)
+        } finally {
+            CookieHandler.setDefault(hosts)
+        }
     }
 
     // MARK: - What is sent

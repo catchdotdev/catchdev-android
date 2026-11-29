@@ -15,7 +15,14 @@ class MainActivity : Activity() {
         // Paste your App access key from the catch.dev dashboard (App → API Keys).
         // For a local backend, pass an endpoint:
         //   CatchDev.start(this, "ck_...", "http://10.0.2.2:4000")  // 10.0.2.2 = host from the emulator
-        CatchDev.start(this, "ck_replace_me")
+        //
+        // Both can also come with the launch, which is how the smoke test (src/androidTest) and
+        // a shell point this example at a backend without a rebuild:
+        //   adb shell am start -n dev.catchdev.example/.MainActivity \
+        //     --es apiKey <key> --es endpoint http://10.0.2.2:4000
+        // That is this example's convenience. An app of yours passes its own key, in code.
+        val apiKey = intent?.getStringExtra(EXTRA_API_KEY) ?: "ck_replace_me"
+        CatchDev.start(this, apiKey, intent?.getStringExtra(EXTRA_ENDPOINT))
         CatchDev.setEnvironment("development")
 
         val layout = LinearLayout(this).apply {
@@ -60,5 +67,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val EXTRA_OPEN_REPORTER = "openReporter"
+        const val EXTRA_API_KEY = "apiKey"
+        const val EXTRA_ENDPOINT = "endpoint"
     }
 }
