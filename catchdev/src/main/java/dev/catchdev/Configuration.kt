@@ -76,7 +76,17 @@ sealed class CatchDevError(message: String) : Exception(message) {
     object NotStarted : CatchDevError("CatchDev.start(context, apiKey) was not called")
 
     /** The server rejected the report (non-2xx). */
-    class Server(val status: Int) : CatchDevError("Server returned $status")
+    class Server internal constructor(
+        val status: Int,
+        /**
+         * The answer's `retry-after` header as the catch.dev API sent it, or null when it sent
+         * none (an upload host's is never kept). Internal: it tells the SDK how long to leave
+         * that API alone ([OutboxDelivery.retryAfterMs]).
+         */
+        internal val retryAfter: String?,
+    ) : CatchDevError("Server returned $status") {
+        constructor(status: Int) : this(status, null)
+    }
 
     /** The network request failed. */
     class Transport(val error: Throwable) : CatchDevError("Network error: ${error.message}")

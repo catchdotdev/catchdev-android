@@ -222,6 +222,12 @@ report is never evicted for being over the byte budget (one big recording is kep
 A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped. So is
 a report that is still undelivered 30 days after it was written.
 
+When the backend answers with a `retry-after` (it sends one with a 429, when an app's reports
+come faster than its rate limit), the SDK sends nothing more to it under that key until that
+time has passed, even across a relaunch. Reports sent meanwhile are saved, and go out on the
+first launch, reconnect or return to the foreground after it. The SDK waits an hour at most,
+whatever the header says.
+
 A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
 no more. The reporter stops offering to add more at that point ("Up to 10 attachments"). It
 also refuses an empty file, which the backend won't store, and says so ("That file is empty.").

@@ -152,6 +152,41 @@ class HttpTest {
         assertEquals(0, elsewhere.requestCount)
     }
 
+    // MARK: - retry-after
+
+    /**
+     * A refusal from the API keeps its `retry-after`, which decides when the SDK may next contact
+     * it (`OutboxDelivery`). An upload host's is not the API's to obey, so it is not kept.
+     */
+    @Test
+    fun theApisRetryAfterIsKeptAndAnUploadHostsIsNot() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "60"))
+        try {
+            Http().post(url("/api/v1/feedback/report"), key, "{}".toByteArray())
+            fail("a 429 is a failed request")
+        } catch (e: CatchDevError.Server) {
+            assertEquals(429, e.status)
+            assertEquals("60", e.retryAfter)
+        }
+
+        server.enqueue(MockResponse().setResponseCode(429))
+        try {
+            Http().post(url("/api/v1/feedback/upload-url"), key, "{}".toByteArray())
+            fail("a 429 is a failed request")
+        } catch (e: CatchDevError.Server) {
+            assertNull("none sent, none kept", e.retryAfter)
+        }
+
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "3600"))
+        try {
+            Http().put(url("/put/x"), "image/jpeg", 3, ByteArrayInputStream(byteArrayOf(1, 2, 3)))
+            fail("a 429 is a failed upload")
+        } catch (e: CatchDevError.Server) {
+            assertEquals(429, e.status)
+            assertNull("the upload host's is not kept", e.retryAfter)
+        }
+    }
+
     // MARK: - No cookies
 
     /**

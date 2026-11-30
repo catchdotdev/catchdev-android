@@ -25,7 +25,8 @@ internal const val CATCHDEV_INTERNAL_HEADER = "X-CatchDev-Internal"
  * - **A bounded answer.** At most [MAX_RESPONSE_BYTES] of a response are read.
  *
  * Plain `HttpURLConnection`, no dependency. Blocking: call from a background thread. Throws
- * [CatchDevError.Server] for a non-2xx answer and [CatchDevError.Transport] for anything else.
+ * [CatchDevError.Server] for a non-2xx answer (with the API's `retry-after`, when it sent one)
+ * and [CatchDevError.Transport] for anything else.
  */
 internal class Http(
     private val connectTimeoutMs: Int = 15_000,
@@ -95,7 +96,11 @@ internal class Http(
             watchdog.progressed()
             val status = connection.responseCode
             watchdog.stop() // the answer has started; readText keeps its own time from here
-            if (status !in 200..299) throw CatchDevError.Server(status)
+            if (status !in 200..299) {
+                // The API's ask to be left alone (a 429 carries one). An upload host's is not
+                // the API's to obey, and is not kept.
+                throw CatchDevError.Server(status, if (upload) null else connection.getHeaderField("retry-after"))
+            }
             // An upload's answer says nothing the status didn't.
             return Response(status, if (upload) "" else connection.inputStream.use(::readText))
         } catch (e: CatchDevError) {

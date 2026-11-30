@@ -1,6 +1,7 @@
 package dev.catchdev
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -100,6 +101,8 @@ internal class PendingBlob private constructor(
  *   attempts             # how many acked-but-incomplete deliveries this entry has had (absent = 0);
  *                        # its modification time is when the last one happened
  *   feedback-id          # the backend's id for the report, once a POST has been acked
+ * <noBackupFilesDir>/catchdev/outbox/retry-after.json
+ *                        # per destination, when its backend may next be contacted ([deferUntil])
  * ```
  *
  * **An entry is only ever delivered to its own [Destination]** — see [claim]. The host can start
@@ -390,6 +393,33 @@ internal class FeedbackOutbox(
         if (attemptsLocked(reportId) < 1 || !file.isFile) null else file.lastModified()
     }
 
+    /**
+     * The time (epoch millis) before which the backend at [destination] asked not to be
+     * contacted, from its last `retry-after`; null when there is none on record. Kept on disk, so
+     * a relaunch waits just the same. Whether to obey it is [OutboxDelivery]'s to decide.
+     */
+    fun deferredUntil(destination: Destination): Long? = synchronized(lock) { deferralsLocked()[destination] }
+
+    /**
+     * Record that [destination] may not be contacted before [until] (a later time already on
+     * record stays), and forget every wait that is over by [now]. Never throws: a time that can't
+     * be written is lost, and the next flush contacts the backend as it would have without it.
+     */
+    fun deferUntil(destination: Destination, until: Long, now: Long) = synchronized(lock) {
+        val waits = deferralsLocked().filterValues { it > now }.toMutableMap()
+        if ((waits[destination] ?: Long.MIN_VALUE) >= until) return@synchronized
+        waits[destination] = until
+        runCatching {
+            root.mkdirs()
+            val records = JSONArray()
+            for ((where, time) in waits) {
+                records.put(JSONObject().put("endpoint", where.endpoint).put("keyHash", where.keyHash).put("notBefore", time))
+            }
+            writeAtomically(File(root, RETRY_AFTER), records.toString())
+        }
+        Unit
+    }
+
     /** Remove a delivered (or permanently rejected) entry. */
     fun remove(reportId: String) = synchronized(lock) {
         runCatching { File(root, reportId).deleteRecursively() }
@@ -456,6 +486,19 @@ internal class FeedbackOutbox(
 
     private fun feedbackIdLocked(reportId: String): String? =
         runCatching { File(File(root, reportId), FEEDBACK_ID).readText().trim() }.getOrNull()?.ifEmpty { null }
+
+    /** Every wait on record ([deferUntil]), by destination. A file that won't read holds none. */
+    private fun deferralsLocked(): Map<Destination, Long> {
+        val records = runCatching { JSONArray(File(root, RETRY_AFTER).readText()) }.getOrNull() ?: return emptyMap()
+        val waits = mutableMapOf<Destination, Long>()
+        for (i in 0 until records.length()) {
+            val record = records.optJSONObject(i) ?: continue
+            val destination = Destination.fromJson(record) ?: continue
+            val until = record.optLong("notBefore", 0L)
+            if (until > (waits[destination] ?: 0L)) waits[destination] = until
+        }
+        return waits
+    }
 
     private fun descriptorJson(index: Int, blob: PendingBlob): String =
         Descriptor(index, blob.kind, blob.contentType, blob.filename, blob.annotated, attachment = null).toJson()
@@ -647,6 +690,9 @@ internal class FeedbackOutbox(
         const val FEEDBACK_ID = "feedback-id"
         const val DESTINATION = "destination.json"
 
+        /** A file, not a folder, at the root: the entry scan passes over files ([headersLocked]). */
+        const val RETRY_AFTER = "retry-after.json"
+
         /** Caps: 50 entries AND 50 MB — screen recordings can be ~25 MB each. */
         const val MAX_ENTRIES = 50
         const val MAX_BYTES = 50L * 1024 * 1024
@@ -760,6 +806,12 @@ internal class FeedbackOutbox(
  * queued for** ([FeedbackOutbox.claim]). A flush under another key or endpoint leaves it queued,
  * and every flush ends by dropping what has turned [FeedbackOutbox.MAX_AGE_MS] old.
  *
+ * **Never sooner than `retry-after`.** When the backend answers the report POST or the upload-URL
+ * request with a `retry-after` (a 429 does), nothing more goes to that destination until it has
+ * passed: not the rest of this delivery, not a flush, not a new Send. The time is kept on disk
+ * ([FeedbackOutbox.deferUntil]), so a relaunch waits too, and it is capped at
+ * [MAX_RETRY_AFTER_MS]. A missing or unparseable header asks for nothing ([retryAfterMs]).
+ *
  * Blocking — always run on a background executor.
  */
 internal class OutboxDelivery(
@@ -828,6 +880,8 @@ internal class OutboxDelivery(
     private fun deliverIfPresent(reportId: String, configuration: Configuration): Outcome? {
         if (!outbox.claim(reportId, configuration.destination)) return null
         val entry = outbox.entry(reportId) ?: return null
+        // The backend asked for time (its retry-after) and that time hasn't come: it stays queued.
+        if (isDeferred(configuration.destination)) return Outcome.Queued
         return deliver(entry, configuration)
     }
 
@@ -836,6 +890,7 @@ internal class OutboxDelivery(
      * (the backend is unreachable), but moves past one whose attachments are still pending: the
      * backend answered, and one stuck upload must not hold back every report queued after it.
      * An entry still inside its retry backoff is skipped the same way, without being touched.
+     * While the backend's `retry-after` hasn't passed, it sends nothing at all.
      * Each entry is owned for the duration of its delivery, so an entry a submit is already
      * delivering is skipped rather than sent a second time.
      *
@@ -859,6 +914,7 @@ internal class OutboxDelivery(
     }
 
     private fun drain(configuration: Configuration, onOutcome: (Outcome) -> Unit) {
+        if (isDeferred(configuration.destination)) return // the backend asked for time: nothing goes yet
         for (queued in outbox.pending()) {
             val reportId = queued.reportId
             if (isBackingOff(reportId)) continue // its next attachment retry isn't due yet
@@ -887,6 +943,29 @@ internal class OutboxDelivery(
         if (attempts < 1) return false
         val last = outbox.lastAttemptAt(reportId) ?: return false
         return clock() < last + retryDelayMs(attempts)
+    }
+
+    /**
+     * Whether [destination]'s backend asked, with a `retry-after`, not to be contacted yet. A
+     * time further ahead than [MAX_RETRY_AFTER_MS] can only mean the device clock was set back
+     * since it was recorded, and is not obeyed: a clock change can't hold the queue longer
+     * than the cap either.
+     */
+    private fun isDeferred(destination: Destination): Boolean {
+        val until = outbox.deferredUntil(destination) ?: return false
+        val now = clock()
+        return now < until && until - now <= MAX_RETRY_AFTER_MS
+    }
+
+    /**
+     * When [error] is the backend's answer with a usable `retry-after`, record the wait for
+     * [destination] and return true: the caller then stops contacting it.
+     */
+    private fun deferIfAsked(error: Throwable, destination: Destination): Boolean {
+        val wait = retryAfterMs((error as? CatchDevError.Server)?.retryAfter) ?: return false
+        val now = clock()
+        outbox.deferUntil(destination, now + wait, now)
+        return true
     }
 
     /**
@@ -922,6 +1001,9 @@ internal class OutboxDelivery(
                     // flush that runs at launch inside the host's own heap.
                     uploader.upload(blob.file, blob.kind, blob.contentType, blob.filename, blob.annotated, configuration)
                 } catch (error: Throwable) {
+                    // The upload-URL request was told to wait: no more mints, and no report POST,
+                    // before then. Receipts already written stay; nothing is counted.
+                    if (deferIfAsked(error, configuration.destination)) return Outcome.Queued
                     failures += blob to error // any status, any network error: retry later
                     continue
                 }
@@ -935,6 +1017,7 @@ internal class OutboxDelivery(
             try {
                 client.sendBlocking(report, configuration)
             } catch (error: Throwable) {
+                deferIfAsked(error, configuration.destination) // a 429's retry-after holds every entry back
                 if (isPermanent(error)) {
                     // The backend's permanent "no" to the report itself (bad key, malformed) —
                     // retrying forever is pointless, so the entry goes.
@@ -1003,11 +1086,35 @@ internal class OutboxDelivery(
         }
 
         /**
+         * The longest `retry-after` the SDK obeys: an hour. The backend's limits are per minute
+         * and it asks for 60 s, so this leaves it sixty times that to ask for. A broken or
+         * hostile answer (`retry-after: 99999999`) then holds the queue back for an hour, not for
+         * days, and loses nothing: the reports wait on disk, and the 30-day expiry is far off.
+         */
+        const val MAX_RETRY_AFTER_MS = 60L * 60 * 1000
+
+        /**
+         * How long a `retry-after` asks the SDK to wait, at most [MAX_RETRY_AFTER_MS]; null when
+         * it asks for nothing: no header, 0, or anything but a whole number of seconds. The
+         * backend sends seconds, so the HTTP-date form is passed over like any other text, and
+         * the report is retried as before, on the next launch, reconnect or foreground.
+         */
+        fun retryAfterMs(header: String?): Long? {
+            val text = header?.trim().orEmpty()
+            if (text.isEmpty() || text.any { it !in '0'..'9' }) return null
+            // More digits than a Long holds is as absurd as any other huge number: the cap.
+            val seconds = text.toLongOrNull() ?: Long.MAX_VALUE
+            if (seconds == 0L) return null
+            return minOf(seconds, MAX_RETRY_AFTER_MS / 1000) * 1000
+        }
+
+        /**
          * The 4xx codes that mean "not now", not "no": a rate limit (429 — which our own
-         * back-to-back reconnect flush can provoke), a request timeout (408), 425 Too Early, and
-         * 407 Proxy Authentication Required (an intercepting proxy's verdict, never our
-         * backend's). Deleting a durable entry on one of these would destroy a report — and the
-         * user's attachment bytes with it — that the backend never even saw.
+         * back-to-back reconnect flush can provoke; its `retry-after` says when, see
+         * [retryAfterMs]), a request timeout (408), 425 Too Early, and 407 Proxy Authentication
+         * Required (an intercepting proxy's verdict, never our backend's). Deleting a durable
+         * entry on one of these would destroy a report — and the user's attachment bytes with
+         * it — that the backend never even saw.
          */
         private val RETRYABLE_STATUSES = setOf(407, 408, 425, 429)
 
