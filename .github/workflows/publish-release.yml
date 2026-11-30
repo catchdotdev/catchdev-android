@@ -1,0 +1,70 @@
+name: Publish a tagged release
+
+# Uploads a version tag to Maven Central and releases it in one step, with no click in the
+# Central Portal:
+#   gh workflow run publish-release.yml -f tag=0.2.1
+#
+# release.yml (on a tag push) uploads a deployment for a person to publish by hand; this
+# workflow is for releasing a tag without that step, or after it was missed. It runs from
+# main and checks out the tag, because a dispatched workflow must exist at the ref it runs on.
+# A Maven Central release is permanent: it can never be deleted or replaced.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The version tag to publish; it must match SdkInfo.VERSION at that tag"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.tag }} to Maven Central
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check the tag matches SdkInfo.VERSION
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/.*const val VERSION = "\(.*\)".*/\1/p' catchdev/src/main/java/dev/catchdev/SdkInfo.kt)
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match SdkInfo.VERSION ($version)."
+            exit 1
+          fi
+
+      - name: Check the publishing secrets are set
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SIGNING_KEY SIGNING_KEY_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing"
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: ./gradlew :catchdev:testDebugUnitTest
+
+      - name: Upload to the Central Portal and release
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: ./gradlew :catchdev:publishAndReleaseToMavenCentral

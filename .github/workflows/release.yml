@@ -8,8 +8,9 @@ name: Release
 #
 # The upload lands as a deployment on central.sonatype.com → Deployments. Once it shows
 # VALIDATED, click "Publish" there. A Maven Central release is permanent (it can never be
-# deleted or replaced), so that click is the last check. Switch the task below to
-# `publishAndReleaseToMavenCentral` to release without it.
+# deleted or replaced), so that click is the last check. To release a tag without it, run
+# publish-release.yml (`gh workflow run publish-release.yml -f tag=X`), which uploads and
+# releases in one step.
 #
 # Repository secrets (Settings → Secrets and variables → Actions):
 #   MAVEN_CENTRAL_USERNAME  Central Portal user token, username half (not the account login)
