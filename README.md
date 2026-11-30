@@ -299,6 +299,20 @@ field (Run → Edit Configurations → example → Launch Flags):
 adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true
 ```
 
+## Releasing
+
+Bumping the version is the decision to release. Set `VERSION` in
+`catchdev/src/main/java/dev/catchdev/SdkInfo.kt` and the install line under
+[Installation](#installation) to the new version, in one change, and merge it to `main`. Once
+CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes that version to
+Maven Central, tags the commit with it, and checks Maven Central serves it. A push that leaves
+the version alone releases nothing.
+
+- Don't tag a version by hand: the workflow takes a version with a tag as released.
+- A dry run says what a run would do, and uploads and tags nothing:
+  `gh workflow run release.yml --ref <branch>`
+- A failed run can be re-run: it checks what is already done first.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).

@@ -65,7 +65,7 @@ dependencies {
 }
 
 // Single source of truth for the version: SdkInfo.VERSION (also sent to the backend as
-// `sdkVersion`). The release workflow refuses a tag that doesn't match it.
+// `sdkVersion`). Changing it on main is what releases a version (.github/workflows/release.yml).
 val sdkVersion = Regex("VERSION = \"([^\"]+)\"")
     .find(file("src/main/java/dev/catchdev/SdkInfo.kt").readText())
     ?.groupValues?.get(1) ?: error("VERSION not found in SdkInfo.kt")
@@ -73,7 +73,8 @@ val sdkVersion = Regex("VERSION = \"([^\"]+)\"")
 // Maven Central through the Sonatype Central Portal. com.vanniktech.maven.publish is a
 // build-only plugin (it never reaches consumers) that covers the POM, the sources and javadoc
 // jars, signing, and the Portal upload; Gradle has no built-in Portal upload.
-// .github/workflows/release.yml runs `publishToMavenCentral` on a version tag — never on a push.
+// .github/workflows/release.yml runs `publishAndReleaseToMavenCentral` once CI passes on main with
+// a new SdkInfo.VERSION, and never for a pull request.
 mavenPublishing {
     coordinates("dev.catch", "catchdev-android", sdkVersion)
     configure(AndroidSingleVariantLibrary(variant = "release", sourcesJar = true, publishJavadocJar = true))

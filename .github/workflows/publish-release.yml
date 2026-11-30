@@ -1,12 +1,12 @@
 name: Publish a tagged release
 
-# Uploads a version tag to Maven Central and releases it in one step, with no click in the
-# Central Portal:
+# Releases a version that was tagged but never published to Maven Central, in one step:
 #   gh workflow run publish-release.yml -f tag=0.2.1
 #
-# release.yml (on a tag push) uploads a deployment for a person to publish by hand; this
-# workflow is for releasing a tag without that step, or after it was missed. It runs from
-# main and checks out the tag, because a dispatched workflow must exist at the ref it runs on.
+# release.yml releases each new version by itself once CI passes on main, and tags it only after
+# it is published. It takes a version that has a tag as released, so a tag pushed by hand before
+# that run stops the version from ever being published: this is the way out. It runs from main
+# and checks out the tag, because a dispatched workflow must exist at the ref it runs on.
 # A Maven Central release is permanent: it can never be deleted or replaced.
 
 on:
@@ -18,6 +18,11 @@ on:
 
 permissions:
   contents: read
+
+# Shared with release.yml: never two releases at once.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   publish:
