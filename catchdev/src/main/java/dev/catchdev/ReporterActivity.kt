@@ -467,7 +467,9 @@ class ReporterActivity : Activity() {
     private fun buildContact(): View {
         contactField = EditText(this).apply {
             hint = "you@email.com"
-            inputType = android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            // A variation means nothing without its class: alone it asks the keyboard for no
+            // kind of text at all, and the email keyboard (with its @) may not appear.
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             setTextColor(theme.text)
             setHintTextColor(theme.textFaint)
             textSize = 15f
