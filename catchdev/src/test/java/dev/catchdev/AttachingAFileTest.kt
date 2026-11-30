@@ -38,6 +38,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -180,6 +181,30 @@ class AttachingAFileTest {
         assertFalse("its size was enough to refuse it", opened)
         assertNull(activity.window.decorView.findViewWithTag<View>("catchdev.reporter.attachment.0"))
         assertTrue("the tool works again", tagged<View>("catchdev.reporter.tool.attach").isEnabled)
+    }
+
+    /**
+     * A file with nothing in it can't be attached. The backend refuses an upload of 0 bytes, and
+     * the queue would keep asking for a week before giving up. The reporter refuses it on the
+     * spot, says so, and keeps nothing of it. This provider doesn't say how big the file is
+     * (cloud providers often don't), so the bytes that arrive decide.
+     */
+    @Test
+    fun anEmptyFileIsRefusedAndNothingIsUploadedForIt() {
+        pick(document("empty.txt", "text/plain", ByteArrayInputStream(ByteArray(0))))
+
+        awaitToast("That file is empty.")
+        assertNull(activity.window.decorView.findViewWithTag<View>("catchdev.reporter.attachment.0"))
+        assertTrue("the tool works again", tagged<View>("catchdev.reporter.tool.attach").isEnabled)
+        assertEquals("nothing of it is kept", emptyList<File>(), AttachmentStaging.root(context).walk().filter { it.isFile }.toList())
+
+        tagged<EditText>("catchdev.reporter.message").setText("Nothing attached")
+        tagged<View>("catchdev.reporter.send").performClick()
+        awaitTagged<View>("catchdev.reporter.success.done")
+        val report = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("no upload URL was asked for", "/api/v1/feedback/report", report.path)
+        assertFalse(report.body.readUtf8().contains("name=\"attachments\""))
+        assertEquals(1, server.requestCount)
     }
 
     /** The backend keeps ten attachments. At ten, the tools that would add an eleventh say so. */

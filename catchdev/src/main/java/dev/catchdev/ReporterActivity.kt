@@ -862,6 +862,11 @@ class ReporterActivity : Activity() {
                 fileExecutor.execute {
                     val (name, size) = queryFileMeta(uri)
                     val (staged, tooLarge) = stage(uri, size)
+                    // Nothing in it to send. The backend refuses an upload of 0 bytes, and the
+                    // outbox would keep asking for a week before giving up. Judged by the bytes
+                    // that arrived, not the size the provider declared.
+                    val empty = staged != null && staged.length() == 0L
+                    if (empty) staged?.delete()
                     runOnUiThread {
                         // Decrement FIRST and unconditionally: a read that failed must still
                         // release the Send gate, or the reporter is stuck refusing to send.
@@ -872,6 +877,7 @@ class ReporterActivity : Activity() {
                         }
                         when {
                             tooLarge -> toast("That file is too large (max 25 MB).")
+                            empty -> toast("That file is empty.")
                             staged == null -> toast("Couldn’t read that file.")
                             attachments.size >= AttachmentCap.MAX -> {
                                 staged.delete()

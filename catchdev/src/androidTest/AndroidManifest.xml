@@ -11,5 +11,10 @@
             android:name="dev.catchdev.CaptureHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- Documents a test hands the reporter as the system picker would (TestDocuments). Test APK only. -->
+        <provider
+            android:name="dev.catchdev.TestDocuments"
+            android:authorities="dev.catchdev.test.documents"
+            android:exported="false" />
     </application>
 </manifest>

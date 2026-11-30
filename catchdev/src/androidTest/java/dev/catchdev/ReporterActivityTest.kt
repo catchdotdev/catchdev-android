@@ -1,10 +1,15 @@
 package dev.catchdev
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -33,10 +38,14 @@ import androidx.test.espresso.matcher.ViewMatchers.withText
 import org.hamcrest.Matcher
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.hamcrest.CoreMatchers.containsString
 import org.hamcrest.CoreMatchers.equalTo
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertEquals
@@ -547,6 +556,57 @@ class ReporterActivityTest {
         }
     }
 
+    // MARK: - Attaching a file
+
+    /**
+     * An empty file can't be attached: the backend refuses an upload of 0 bytes. Chosen in the
+     * system picker, it is left out. A file with something in it, chosen the same way just after,
+     * becomes a card and goes up with the report, so what was refused is the emptiness, not the
+     * way the file came in. (The reporter also says "That file is empty." in a toast. From
+     * Android 11 the system draws toasts where Espresso can't look, so `AttachingAFileTest`, on
+     * the JVM, reads that.)
+     */
+    @Test
+    fun anEmptyFileFromThePickerIsLeftOutAndNothingIsUploadedForIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val empty = TestDocuments.add(context, "empty.txt", "text/plain", ByteArray(0))
+        val log = "E/Checkout: payment sheet failed to open\n".toByteArray()
+        val logDocument = TestDocuments.add(context, "crash-log.txt", "text/plain", log)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.path) {
+                    "/api/v1/feedback/upload-url" ->
+                        MockResponse().setBody("{\"uploadUrl\":\"http://127.0.0.1:${server.port}/upload/log\",\"key\":\"feedback/uploads/log.txt\"}")
+                    "/upload/log" -> MockResponse()
+                    "/api/v1/feedback/report" -> MockResponse().setBody("{\"id\":\"fb_with_log\",\"attachments\":1}")
+                    else -> MockResponse().setResponseCode(404)
+                }
+        }
+        ActivityScenario.launch(ReporterActivity::class.java).use {
+            chooseInThePicker(empty)
+            waitForNoTag("catchdev.reporter.attachment.loading.0") // read, and refused
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+
+            chooseInThePicker(logDocument)
+            waitForTag("catchdev.reporter.attachment.0")
+            tag("catchdev.reporter.attachment.1").check(doesNotExist())
+
+            tag("catchdev.reporter.message").perform(scrollTo(), typeText("The log is attached"), closeSoftKeyboard())
+            tag("catchdev.reporter.send").perform(click())
+            waitForTag("catchdev.reporter.success.done")
+        }
+        val mint = server.takeRequest(5, TimeUnit.SECONDS)
+        assertEquals("/api/v1/feedback/upload-url", mint!!.path)
+        assertEquals("one upload, for the file with something in it", log.size.toLong(), JSONObject(mint.body.readUtf8()).getLong("size"))
+        assertEquals("/upload/log", server.takeRequest(5, TimeUnit.SECONDS)!!.path)
+        val report = server.takeRequest(5, TimeUnit.SECONDS)
+        assertEquals("/api/v1/feedback/report", report!!.path)
+        val listed = JSONArray(field(report.body.readUtf8(), "attachments"))
+        assertEquals(1, listed.length())
+        assertEquals("crash-log.txt", listed.getJSONObject(0).getString("filename"))
+        assertEquals("nothing else was sent", 3, server.requestCount)
+    }
+
     @Test
     fun anEmptyAreaListLeavesTheAreaFieldOut() {
         CatchDev.areas = emptyList()
@@ -565,6 +625,42 @@ class ReporterActivityTest {
     // MARK: - Helpers
 
     private fun tag(value: String) = onView(withTagValue(equalTo(value as Any)))
+
+    /**
+     * Tap Attach and answer as the system picker does once [document] is chosen. The picker is
+     * another app's screen, so the platform's activity monitor takes the reporter's request: the
+     * picker never opens, and [document] comes back as its result.
+     */
+    private fun chooseInThePicker(document: Uri) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val picker = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addDataType("*/*")
+        }
+        val chosen = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(document))
+        val monitor = instrumentation.addMonitor(picker, chosen, true)
+        try {
+            tag("catchdev.reporter.tool.attach").perform(scrollTo(), click())
+            instrumentation.waitForIdleSync()
+            assertEquals("the reporter asked the picker for a document", 1, monitor.hits)
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    /** Waits for the view to be gone, as a file's loading card is once the file has been read. */
+    private fun waitForNoTag(value: String, timeoutMs: Long = 10_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                tag(value).withFailureHandler(FailureHandler { error, _ -> throw error }).check(doesNotExist())
+                return
+            } catch (_: Throwable) {
+                Thread.sleep(100)
+            }
+        }
+        tag(value).check(doesNotExist())
+    }
 
     /** (success, feedbackId, error) as handed to the host's listener, in the order it heard them. */
     private fun listenForOutcomes(): CopyOnWriteArrayList<Triple<Boolean, String?, Throwable?>> {

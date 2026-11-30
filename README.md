@@ -222,7 +222,8 @@ A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is d
 a report that is still undelivered 30 days after it was written.
 
 A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
-no more. The reporter stops offering to add more at that point ("Up to 10 attachments").
+no more. The reporter stops offering to add more at that point ("Up to 10 attachments"). It
+also refuses an empty file, which the backend won't store, and says so ("That file is empty.").
 
 Attachments are retried, never silently dropped. If an attachment fails to upload, the report
 still goes out, so its text reaches your dashboard right away. The SDK keeps the attachment and
