@@ -222,13 +222,13 @@ report is never evicted for being over the byte budget (one big recording is kep
 A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped. So is
 a report that is still undelivered 30 days after it was written.
 
-The backend answers `429` with a `retry-after` when a key, or one device within it, sends too
-many reports or asks for too many upload URLs. The SDK then sends nothing to that endpoint under
-that key until the time has passed: a delivery under way stops before its next request, and a
-report sent meanwhile is saved and goes out on the first launch, reconnect or return to the
-foreground after it. A report that can't be saved (no room on disk) is refused as that 429, and
-Send can be tapped again. The wait outlasts a relaunch and `reset()`, lasts an hour at most
-whatever the header says, and comes only from a 429.
+The backend answers `429` with a `retry-after` when a key, or one network address within it (an
+IPv6 /64; devices behind one NAT share it), sends too many reports or asks for too many upload
+URLs. The SDK then sends nothing to that endpoint under that key until the time has passed: a
+delivery under way stops before its next request, and a report sent meanwhile is saved and goes
+out on the first launch, reconnect or return to the foreground after it. A report that can't be
+saved (no room on disk) is refused as that 429, and Send can be tapped again. The wait outlasts
+a relaunch and `reset()`, lasts an hour at most whatever the header says, and only a 429 sets it.
 
 A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
 no more. The reporter stops offering to add more at that point ("Up to 10 attachments"). It
