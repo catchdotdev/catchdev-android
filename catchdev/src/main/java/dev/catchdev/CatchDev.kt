@@ -568,7 +568,7 @@ object CatchDev {
                     } else {
                         // Persistence unavailable (unwritable filesDir, disk full): best-effort
                         // in-memory send — nothing is durable, so a failure is an error.
-                        sendWithoutOutbox(report, attachments, config)
+                        sendWithoutOutbox(report, attachments, config, deliverer)
                     }
                 } catch (error: Throwable) {
                     // NOTHING may escape this Runnable. An uncaught throwable on an executor
@@ -643,16 +643,23 @@ object CatchDev {
      * the report). With nothing on disk to retry from, an incomplete attempt is final at once;
      * the reporter keeps the same report id, so tapping Send again re-sends and the backend
      * dedupes.
+     *
+     * The backend's 429 wait holds here too ([OutboxDelivery.isDeferred]), as on iOS: inside it
+     * nothing is sent, and with nothing saved to send later the report ends refused, as the 429
+     * it would have met. A 429 met here records its wait for every other delivery.
      */
     private fun sendWithoutOutbox(
         report: FeedbackReport,
         blobs: List<PendingBlob>,
         config: Configuration,
+        deliverer: OutboxDelivery?,
     ): OutboxDelivery.Outcome {
         val (kept, dropped) = AttachmentCap.split(blobs) { it.kind == AttachmentKind.SCREENSHOT }
         for (blob in dropped) {
             warn("report ${report.reportId} has more than ${AttachmentCap.MAX} attachments: dropped a ${blob.kind.wire} attachment")
         }
+        val destination = config.destination
+        val refusedForNow = OutboxDelivery.Outcome.Rejected(CatchDevError.Server(429))
         val failures = mutableListOf<Pair<PendingBlob, Throwable>>()
         for (blob in kept) {
             // Left out, as enqueue does: never mint an upload for a file that isn't there.
@@ -660,16 +667,20 @@ object CatchDev {
                 warn(PendingBlob.unreadableWarning(report.reportId, blob))
                 continue
             }
+            if (deliverer?.isDeferred(destination) == true) return refusedForNow
             try {
                 report.attachments = report.attachments + blob.upload(uploader, config)
             } catch (error: Throwable) {
+                if (deliverer?.deferIfAsked(error, destination) == true) return OutboxDelivery.Outcome.Rejected(error)
                 failures += blob to error
             }
         }
+        if (deliverer?.isDeferred(destination) == true) return refusedForNow
         val sent =
             try {
                 client.sendBlocking(report, config)
             } catch (error: Throwable) {
+                deliverer?.deferIfAsked(error, destination)
                 log("send failed and the report could not be persisted: ${error.message}")
                 return OutboxDelivery.Outcome.Rejected(error)
             }

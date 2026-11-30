@@ -395,18 +395,22 @@ internal class FeedbackOutbox(
 
     /**
      * The time (epoch millis) before which the backend at [destination] asked not to be
-     * contacted, from its last `retry-after`; null when there is none on record. Kept on disk, so
-     * a relaunch waits just the same. Whether to obey it is [OutboxDelivery]'s to decide.
+     * contacted, from its last 429; null when there is none on record. Kept on disk, so a
+     * relaunch waits just the same, and [purge] leaves it. Whether it still holds is
+     * [OutboxDelivery.holds]'s to say.
      */
     fun deferredUntil(destination: Destination): Long? = synchronized(lock) { deferralsLocked()[destination] }
 
     /**
-     * Record that [destination] may not be contacted before [until] (a later time already on
-     * record stays), and forget every wait that is over by [now]. Never throws: a time that can't
-     * be written is lost, and the next flush contacts the backend as it would have without it.
+     * Record that [destination] may not be contacted before [until]. A wait on record that still
+     * holds at [now] and ends later stays: two requests in flight can both be refused, and
+     * neither answer may be cut short. Every wait that no longer holds goes, the one recorded
+     * while the device clock was far ahead included, which would otherwise outrank every wait
+     * after it. Never throws: a time that can't be written is lost, and the next flush contacts
+     * the backend as it would have without it.
      */
     fun deferUntil(destination: Destination, until: Long, now: Long) = synchronized(lock) {
-        val waits = deferralsLocked().filterValues { it > now }.toMutableMap()
+        val waits = deferralsLocked().filterValues { OutboxDelivery.holds(it, now) }.toMutableMap()
         if ((waits[destination] ?: Long.MIN_VALUE) >= until) return@synchronized
         waits[destination] = until
         runCatching {
@@ -763,6 +767,9 @@ internal class FeedbackOutbox(
          * Delete every queued report, attachments included, wherever an SDK version kept them —
          * [CatchDev.reset]. Nothing is delivered and nobody is told: the host asked for it.
          *
+         * The backend's waits ([RETRY_AFTER]) stay, as on iOS: they answer the app's key, which
+         * a sign-out doesn't change, and hold nothing of the user's.
+         *
          * A delivery already in flight is not stopped: it finds its entry gone and writes nothing
          * back, though the request it had started may still arrive.
          *
@@ -770,7 +777,11 @@ internal class FeedbackOutbox(
          */
         fun purge(context: Context) {
             synchronized(directoryLock) {
-                runCatching { defaultDirectory(context).deleteRecursively() }
+                val root = runCatching { defaultDirectory(context) }.getOrNull()
+                for (child in runCatching { root?.listFiles() }.getOrNull().orEmpty()) {
+                    if (child.name != RETRY_AFTER) runCatching { child.deleteRecursively() }
+                }
+                runCatching { root?.delete() } // only once it is empty: no wait was kept
                 runCatching { legacyDirectory(context).deleteRecursively() }
             }
         }
@@ -807,10 +818,12 @@ internal class FeedbackOutbox(
  * and every flush ends by dropping what has turned [FeedbackOutbox.MAX_AGE_MS] old.
  *
  * **Never sooner than `retry-after`.** When the backend answers the report POST or the upload-URL
- * request with a `retry-after` (a 429 does), nothing more goes to that destination until it has
- * passed: not the rest of this delivery, not a flush, not a new Send. The time is kept on disk
- * ([FeedbackOutbox.deferUntil]), so a relaunch waits too, and it is capped at
- * [MAX_RETRY_AFTER_MS]. A missing or unparseable header asks for nothing ([retryAfterMs]).
+ * request with a 429 and a `retry-after`, nothing more goes to that destination until it has
+ * passed. Every delivery asks before each request to the API ([isDeferred]): one that starts
+ * inside the wait sends nothing, and one already under way stops at its next request, whoever
+ * was told. The time is kept on disk ([FeedbackOutbox.deferUntil]), so a relaunch waits too, and
+ * `reset()` leaves it. It is capped at [MAX_RETRY_AFTER_MS]. A missing or unparseable header asks
+ * for nothing ([retryAfterMs]), and so does any status but 429, as on iOS ([waitAskedFor]).
  *
  * Blocking — always run on a background executor.
  */
@@ -880,8 +893,6 @@ internal class OutboxDelivery(
     private fun deliverIfPresent(reportId: String, configuration: Configuration): Outcome? {
         if (!outbox.claim(reportId, configuration.destination)) return null
         val entry = outbox.entry(reportId) ?: return null
-        // The backend asked for time (its retry-after) and that time hasn't come: it stays queued.
-        if (isDeferred(configuration.destination)) return Outcome.Queued
         return deliver(entry, configuration)
     }
 
@@ -946,23 +957,21 @@ internal class OutboxDelivery(
     }
 
     /**
-     * Whether [destination]'s backend asked, with a `retry-after`, not to be contacted yet. A
-     * time further ahead than [MAX_RETRY_AFTER_MS] can only mean the device clock was set back
-     * since it was recorded, and is not obeyed: a clock change can't hold the queue longer
-     * than the cap either.
+     * Whether [destination]'s backend asked, with a 429's `retry-after`, not to be contacted yet
+     * ([holds]). Asked before every request to the API, and by the send that runs when nothing
+     * could be saved ([CatchDev.submit]).
      */
-    private fun isDeferred(destination: Destination): Boolean {
+    internal fun isDeferred(destination: Destination): Boolean {
         val until = outbox.deferredUntil(destination) ?: return false
-        val now = clock()
-        return now < until && until - now <= MAX_RETRY_AFTER_MS
+        return holds(until, clock())
     }
 
     /**
-     * When [error] is the backend's answer with a usable `retry-after`, record the wait for
+     * When [error] is a 429 with a usable `retry-after` ([waitAskedFor]), record the wait for
      * [destination] and return true: the caller then stops contacting it.
      */
-    private fun deferIfAsked(error: Throwable, destination: Destination): Boolean {
-        val wait = retryAfterMs((error as? CatchDevError.Server)?.retryAfter) ?: return false
+    internal fun deferIfAsked(error: Throwable, destination: Destination): Boolean {
+        val wait = waitAskedFor(error) ?: return false
         val now = clock()
         outbox.deferUntil(destination, now + wait, now)
         return true
@@ -995,6 +1004,9 @@ internal class OutboxDelivery(
                 }
                 continue
             }
+            // Before every request to the API: a wait another delivery was told of since this
+            // one started holds this one too. Receipts already written stay; nothing is counted.
+            if (isDeferred(configuration.destination)) return Outcome.Queued
             val attachment =
                 try {
                     // Streamed from the file: a 25 MB attachment is never in memory whole, on a
@@ -1002,7 +1014,7 @@ internal class OutboxDelivery(
                     uploader.upload(blob.file, blob.kind, blob.contentType, blob.filename, blob.annotated, configuration)
                 } catch (error: Throwable) {
                     // The upload-URL request was told to wait: no more mints, and no report POST,
-                    // before then. Receipts already written stay; nothing is counted.
+                    // before then.
                     if (deferIfAsked(error, configuration.destination)) return Outcome.Queued
                     failures += blob to error // any status, any network error: retry later
                     continue
@@ -1013,6 +1025,7 @@ internal class OutboxDelivery(
             report.attachments = report.attachments + attachment
         }
 
+        if (isDeferred(configuration.destination)) return Outcome.Queued // the same before the report
         val sent =
             try {
                 client.sendBlocking(report, configuration)
@@ -1092,6 +1105,34 @@ internal class OutboxDelivery(
          * days, and loses nothing: the reports wait on disk, and the 30-day expiry is far off.
          */
         const val MAX_RETRY_AFTER_MS = 60L * 60 * 1000
+
+        /**
+         * How much further than [MAX_RETRY_AFTER_MS] ahead a recorded wait may end and still
+         * hold: a minute. No wait is recorded longer than the cap, so one that ends further ahead
+         * was recorded while the device clock was ahead, and isn't obeyed. The minute keeps a
+         * capped wait from being read that way when the clock steps back a little afterwards (an
+         * NTP correction).
+         */
+        const val CLOCK_STEP_MARGIN_MS = 60_000L
+
+        /**
+         * Whether a wait recorded to end at [until] still holds at [now]: it hasn't ended, and it
+         * ends no further ahead than a wait can be ([MAX_RETRY_AFTER_MS] and
+         * [CLOCK_STEP_MARGIN_MS]). One further ahead never holds, so a clock that was set back,
+         * or was ahead when the wait was recorded, can't stretch it past that.
+         */
+        fun holds(until: Long, now: Long): Boolean =
+            now < until && until - now <= MAX_RETRY_AFTER_MS + CLOCK_STEP_MARGIN_MS
+
+        /**
+         * The wait a failed API request asks for: a 429's `retry-after` ([retryAfterMs]). Any other
+         * status asks for none, as on iOS: a `retry-after` on a 503 would be a proxy's, and the
+         * request is retried as before, on the next launch, reconnect or foreground.
+         */
+        fun waitAskedFor(error: Throwable): Long? {
+            val refusal = error as? CatchDevError.Server ?: return null
+            return if (refusal.status == 429) retryAfterMs(refusal.retryAfter) else null
+        }
 
         /**
          * How long a `retry-after` asks the SDK to wait, at most [MAX_RETRY_AFTER_MS]; null when

@@ -80,8 +80,8 @@ sealed class CatchDevError(message: String) : Exception(message) {
         val status: Int,
         /**
          * The answer's `retry-after` header as the catch.dev API sent it, or null when it sent
-         * none (an upload host's is never kept). Internal: it tells the SDK how long to leave
-         * that API alone ([OutboxDelivery.retryAfterMs]).
+         * none (an upload host's is never kept). Internal: with a 429, it tells the SDK how long
+         * to leave that API alone ([OutboxDelivery.waitAskedFor]).
          */
         internal val retryAfter: String?,
     ) : CatchDevError("Server returned $status") {
