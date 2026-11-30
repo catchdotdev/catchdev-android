@@ -578,7 +578,7 @@ object CatchDev {
                     // would never hear about this report at all. A durably persisted entry is
                     // still on disk, so "queued" is the honest outcome; without one there is
                     // nothing to retry and the honest outcome is the error.
-                    log("delivery failed unexpectedly: ${error.message}")
+                    log("delivery failed unexpectedly: ${failureKind(error)}")
                     if (persisted) OutboxDelivery.Outcome.Queued else OutboxDelivery.Outcome.Rejected(error)
                 }
             notifyListener(outcome)
@@ -600,7 +600,7 @@ object CatchDev {
             try {
                 deliverer.flush(config) { outcome -> notifyListener(outcome) }
             } catch (error: Throwable) {
-                log("outbox flush failed: ${error.message}")
+                log("outbox flush failed: ${failureKind(error)}")
             }
         }
     }
@@ -681,7 +681,7 @@ object CatchDev {
                 client.sendBlocking(report, config)
             } catch (error: Throwable) {
                 deliverer?.deferIfAsked(error, destination)
-                log("send failed and the report could not be persisted: ${error.message}")
+                log("send failed and the report could not be persisted: ${failureKind(error)}")
                 return OutboxDelivery.Outcome.Rejected(error)
             }
         // Same normalization as the outbox path: never hand the host an empty feedback id.
