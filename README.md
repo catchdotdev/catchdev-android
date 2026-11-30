@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.0")
+    implementation("dev.catch:catchdev-android:0.2.1")
 }
 ```
 
