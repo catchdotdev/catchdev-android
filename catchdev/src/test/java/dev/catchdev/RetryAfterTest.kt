@@ -357,6 +357,38 @@ class RetryAfterTest {
         assertEquals("inside the wait only the first reached the backend", 1, server.requestCount)
     }
 
+    /**
+     * The send that runs when a report can't be saved keeps the rule by itself. Its upload-URL
+     * request is told 429: it records the wait, and the next such send checks the wait before its
+     * own upload and asks for nothing. Here the outbox can't hold these two reports (a file sits
+     * where each one's folder would go) but can still hold the wait. On a disk with no room at all
+     * the wait couldn't be kept either, as on iOS: the next send would then ask, and be told again.
+     */
+    @Test
+    fun aSendThatCannotBeSavedRecordsTheWaitItsUploadIsToldAndTheNextOneKeepsIt() = withTheSdkStarted {
+        firstRequestIsTold429()
+        val told = submit("the first, with a screenshot", listOf(screenshot()), reportId = cannotBeSaved("unsaved-first"))
+        assertEquals(429, ((told as OutboxDelivery.Outcome.Rejected).error as CatchDevError.Server).status)
+        assertEquals(listOf("/api/v1/feedback/upload-url"), recorded().map { it.path })
+
+        val waited = submit("the second, with a screenshot, a moment later", listOf(screenshot()), reportId = cannotBeSaved("unsaved-second"))
+        assertEquals(429, ((waited as OutboxDelivery.Outcome.Rejected).error as CatchDevError.Server).status)
+        assertEquals("the second Send asked for nothing", emptyList<String?>(), recorded().map { it.path })
+    }
+
+    /** The same when the report itself is told 429. */
+    @Test
+    fun aSendThatCannotBeSavedRecordsTheWaitItsReportIsToldAndTheNextOneKeepsIt() = withTheSdkStarted {
+        firstRequestIsTold429()
+        val told = submit("the first, without attachments", reportId = cannotBeSaved("unsaved-first"))
+        assertEquals(429, ((told as OutboxDelivery.Outcome.Rejected).error as CatchDevError.Server).status)
+        assertEquals(listOf("/api/v1/feedback/report"), recorded().map { it.path })
+
+        val waited = submit("the second, a moment later", reportId = cannotBeSaved("unsaved-second"))
+        assertEquals(429, ((waited as OutboxDelivery.Outcome.Rejected).error as CatchDevError.Server).status)
+        assertEquals("the second Send asked for nothing", emptyList<String?>(), recorded().map { it.path })
+    }
+
     /** A sign-out deletes the user's reports, not the key's wait, as on iOS: the wait answers the app's key. */
     @Test
     fun resetKeepsTheWait() = withTheSdkStarted {
@@ -538,10 +570,36 @@ class RetryAfterTest {
         }
     }
 
-    private fun submit(message: String): OutboxDelivery.Outcome {
+    /**
+     * The server answers the first request 429 with `retry-after: 60`, and any after it at once,
+     * so a request that should not have been made fails the test fast, not after a read timeout.
+     */
+    private fun firstRequestIsTold429() {
+        server.dispatcher = object : Dispatcher() {
+            private var answered = 0
+
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                synchronized(this) { if (answered++ == 0) rateLimited("60") else ok("fb_too_soon") }
+        }
+    }
+
+    /**
+     * A report id the outbox can't hold: a file sits where its folder would go. A Send with it is
+     * sent straight from memory, as when there is no room on disk, while the outbox root, and the
+     * wait in it, can still be written.
+     */
+    private fun cannotBeSaved(reportId: String): String {
+        File(root, reportId).apply {
+            parentFile!!.mkdirs()
+            writeText("in the way")
+        }
+        return reportId
+    }
+
+    private fun submit(message: String, attachments: List<PendingBlob> = emptyList(), reportId: String? = null): OutboxDelivery.Outcome {
         val done = CountDownLatch(1)
         var outcome: OutboxDelivery.Outcome? = null
-        CatchDev.submit(message = message) {
+        CatchDev.submit(message = message, attachments = attachments, reportId = reportId) {
             outcome = it
             done.countDown()
         }
