@@ -23,6 +23,17 @@ jobs:
       - name: Build + unit tests + lint
         run: ./gradlew assembleDebug :catchdev:testDebugUnitTest :catchdev:lint
 
+  # The scripts release.yml decides and checks a release with: a release is permanent.
+  release-scripts:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint
+        run: shellcheck scripts/release/*.sh
+      - name: Test
+        run: scripts/release/test.sh
+
   instrumented:
     name: Instrumented tests (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
