@@ -222,22 +222,26 @@ report is never evicted for being over the byte budget (one big recording is kep
 A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped. So is
 a report that is still undelivered 30 days after it was written.
 
-When the backend answers with a `retry-after` (it sends one with a 429, when an app's reports
-come faster than its rate limit), the SDK sends nothing more to it under that key until that
-time has passed, even across a relaunch. Reports sent meanwhile are saved, and go out on the
-first launch, reconnect or return to the foreground after it. The SDK waits an hour at most,
-whatever the header says.
+The backend answers `429` with a `retry-after` when a key, or one device within it, sends too
+many reports or asks for too many upload URLs. The SDK then sends nothing to that endpoint under
+that key until the time has passed: a delivery under way stops before its next request, and a
+report sent meanwhile is saved and goes out on the first launch, reconnect or return to the
+foreground after it. A report that can't be saved (no room on disk) is refused as that 429, and
+Send can be tapped again. The wait outlasts a relaunch and `reset()`, lasts an hour at most
+whatever the header says, and comes only from a 429.
 
 A report carries at most 10 attachments, the automatic screenshot included — the backend keeps
 no more. The reporter stops offering to add more at that point ("Up to 10 attachments"). It
-also refuses an empty file, which the backend won't store, and says so ("That file is empty.").
+also refuses an empty file, which the backend won't take, and says so ("That file is empty.").
 
 Attachments are retried, never silently dropped. If an attachment fails to upload, the report
-still goes out, so its text reaches your dashboard right away. The SDK keeps the attachment and
-retries it on the same triggers, re-sending the report under the same idempotency key. Retries
-back off: the next one waits 1 minute after a failed attempt, doubling each time up to 6 hours.
-It gives up only after 5 attempts that reached the backend **and** once the report is at least
-7 days old, and it logs a warning (tag `CatchDev`) for each attachment it gives up on.
+still goes out, so its text reaches your dashboard right away (unless the backend asked for a
+wait, above). The SDK keeps the attachment and retries it on the same triggers, re-sending the
+report under the same idempotency key. Retries back off: the next one waits 1 minute after a
+failed attempt, doubling each time up to 6 hours. It gives up only after 5 attempts that reached
+the backend **and** once the report is at least 7 days old, and it logs a warning (tag
+`CatchDev`) for each attachment it gives up on. An empty attachment queued by an SDK before
+0.2.1 is left out at once, with a warning: the backend can't take it.
 
 `OnFeedbackSentListener` fires once per report, with its final outcome — never while the report
 is queued or its attachments are still uploading:
