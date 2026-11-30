@@ -104,8 +104,9 @@ The full options reference, including a failed-request recorder for OkHttp:
 `start` installs an app-wide shake detector (an accelerometer listener registered via
 `Application.ActivityLifecycleCallbacks`, which also tracks the foreground Activity). On a
 shake it captures the current window with **PixelCopy** (on Android 7, by drawing the view
-hierarchy) and opens a self-contained `ReporterActivity`. Markup is drawn into the screenshot
-when the user taps Done on the annotation screen.
+hierarchy) and opens a self-contained `ReporterActivity`. If no screenshot can be taken (a secure
+screen, or a capture that fails), the reporter says so where the screenshot would be. Markup is
+drawn into the screenshot when the user taps Done on the annotation screen.
 
 On **Send** the report and its attachments are first saved on the device (see
 [Offline support](#offline-support)). Each attachment, the screenshot included, is then uploaded

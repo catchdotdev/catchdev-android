@@ -120,6 +120,14 @@ object CatchDev {
     @Volatile
     private var pendingScreenshot: Bitmap? = null
 
+    /**
+     * The capture for the reporter about to open ran and produced nothing (a secure screen, a
+     * window not laid out, a capture that failed), so the reporter says the report has no
+     * screenshot. False when screenshots are turned off: then none was expected.
+     */
+    @Volatile
+    private var pendingScreenshotFailed = false
+
     @Volatile
     private var pendingScreenName: String? = null
 
@@ -380,6 +388,7 @@ object CatchDev {
                     activity.startActivity(Intent(activity, ReporterActivity::class.java))
                 } catch (e: Exception) {
                     pendingScreenshot = null
+                    pendingScreenshotFailed = false
                     synchronized(lock) { presenting = false }
                     Log.w(TAG, "presentReporter(): failed to launch reporter: ${e.message}")
                 }
@@ -387,10 +396,12 @@ object CatchDev {
             if (synchronized(lock) { screenshotAttachmentEnabled }) {
                 ScreenshotCapturer.capture(activity) { bitmap ->
                     pendingScreenshot = bitmap
+                    pendingScreenshotFailed = bitmap == null
                     launch()
                 }
             } else {
                 pendingScreenshot = null
+                pendingScreenshotFailed = false
                 launch()
             }
         }
@@ -404,6 +415,13 @@ object CatchDev {
         return bitmap
     }
 
+    /** Whether the reporter opening now was meant to have a screenshot and the capture made none. */
+    internal fun consumeScreenshotFailed(): Boolean {
+        val failed = pendingScreenshotFailed
+        pendingScreenshotFailed = false
+        return failed
+    }
+
     internal fun consumePendingScreenName(): String? {
         val name = pendingScreenName
         pendingScreenName = null
@@ -413,6 +431,7 @@ object CatchDev {
     /** Test-only: seed a screenshot so the reporter shows an attachment without a live capture. */
     internal fun setPendingScreenshotForTesting(bitmap: Bitmap) {
         pendingScreenshot = bitmap
+        pendingScreenshotFailed = false
     }
 
     /** Configured end-user id, for the reporter's "User ID" diagnostic row. */

@@ -104,6 +104,9 @@ class ReporterActivity : Activity() {
     private val reportId = java.util.UUID.randomUUID().toString()
     private var originalScreenshot: Bitmap? = null
 
+    /** The screen was meant to be captured and wasn't, so the report goes without a screenshot. */
+    private var screenshotMissing = false
+
     // Views
     private lateinit var rootFrame: FrameLayout
     private lateinit var description: EditText
@@ -153,6 +156,7 @@ class ReporterActivity : Activity() {
         super.onCreate(savedInstanceState)
         AttachmentStaging.opened(reportId)
         originalScreenshot = CatchDev.consumePendingScreenshot()
+        screenshotMissing = CatchDev.consumeScreenshotFailed()
         screenName = CatchDev.consumePendingScreenName()
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
@@ -427,6 +431,17 @@ class ReporterActivity : Activity() {
         }
 
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Where the screenshot would be. Without this the report went without one and nothing
+        // said so: a secure screen, or a capture that failed.
+        if (screenshotMissing) {
+            col.addView(TextView(this).apply {
+                text = "The screen couldn’t be captured, so no screenshot is attached."
+                setTextColor(theme.textMuted)
+                textSize = 12.5f
+                tag = "catchdev.reporter.screenshot.missing"
+                setPadding(0, 0, 0, dp(4))
+            })
+        }
         col.addView(attachmentsScroll)
         col.addView(tools.also { it.setPadding(0, dp(8), 0, 0) })
         col.addView(attachmentLimitHint)

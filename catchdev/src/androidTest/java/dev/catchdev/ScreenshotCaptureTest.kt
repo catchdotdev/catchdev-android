@@ -21,6 +21,7 @@ import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
+import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.CoreMatchers.equalTo
@@ -72,6 +73,7 @@ class ScreenshotCaptureTest {
             // The reporter opened with an attachment — a screenshot: only screenshots get the pencil.
             waitForTag("catchdev.reporter.attachment.0")
             tag("catchdev.reporter.attachment.edit.0").perform(scrollTo()).check(matches(isDisplayed()))
+            tag(MISSING_NOTE).check(doesNotExist())
 
             val expected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ScreenshotCapturer.Method.PIXEL_COPY
@@ -116,6 +118,7 @@ class ScreenshotCaptureTest {
             waitForTag("catchdev.reporter.message")
             tag("catchdev.reporter.attachment.0").check(doesNotExist())
             assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+            tag(MISSING_NOTE).check(doesNotExist()) // none was expected, so nothing is missing
 
             tag("catchdev.reporter.tool.screenshot").perform(scrollTo(), click())
             InstrumentationRegistry.getInstrumentation().waitForIdleSync()
@@ -143,6 +146,29 @@ class ScreenshotCaptureTest {
             waitForTag("catchdev.reporter.message")
             tag("catchdev.reporter.attachment.0").check(doesNotExist())
             assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+            tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
+    /**
+     * When the screen couldn't be captured, the reporter says so where the screenshot would be,
+     * so the person knows the report goes without one. A secure screen is the capture a test can
+     * make come back empty on any device: the SDK never captures one.
+     */
+    @Test
+    fun aScreenThatCouldNotBeCapturedIsSaidSoInTheReporter() {
+        val secureScreen = Intent(ApplicationProvider.getApplicationContext(), CaptureHostActivity::class.java)
+            .putExtra(CaptureHostActivity.EXTRA_SECURE, true)
+        ActivityScenario.launch<CaptureHostActivity>(secureScreen).use {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync() // the host has drawn
+
+            CatchDev.presentReporter()
+
+            waitForTag(MISSING_NOTE)
+            tag(MISSING_NOTE).perform(scrollTo())
+                .check(matches(isDisplayed()))
+                .check(matches(withText("The screen couldn’t be captured, so no screenshot is attached.")))
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
             tag("catchdev.reporter.cancel").perform(click())
         }
     }
@@ -242,5 +268,10 @@ class ScreenshotCaptureTest {
             }
         }
         tag(value).check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
+    }
+
+    private companion object {
+        /** The reporter's note that the report has no screenshot. */
+        const val MISSING_NOTE = "catchdev.reporter.screenshot.missing"
     }
 }
