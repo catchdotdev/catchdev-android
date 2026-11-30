@@ -424,6 +424,16 @@ internal class FeedbackOutbox(
         Unit
     }
 
+    /**
+     * Leave one pending attachment out of its report for good: its bytes and its descriptor go,
+     * so no delivery waits for it again. Never throws.
+     */
+    fun dropBlob(reportId: String, blobIndex: Int) = synchronized(lock) {
+        runCatching { File(blobsDirectory(reportId), "$blobIndex.bin").delete() }
+        runCatching { File(blobsDirectory(reportId), "$blobIndex.json").delete() }
+        Unit
+    }
+
     /** Remove a delivered (or permanently rejected) entry. */
     fun remove(reportId: String) = synchronized(lock) {
         runCatching { File(root, reportId).deleteRecursively() }
@@ -1002,6 +1012,14 @@ internal class OutboxDelivery(
                 } else {
                     failures += blob to IOException("attachment bytes are unreadable")
                 }
+                continue
+            }
+            if (blob.file.length() == 0L) {
+                // An empty file, queued by an SDK before 0.2.1 (the reporter refuses one now).
+                // The backend refuses an upload of 0 bytes, so it could only be asked for until
+                // the SDK gave up: it is left out for good, and the report completes without it.
+                outbox.dropBlob(entry.reportId, blob.index)
+                CatchDev.warn("report ${entry.reportId}: an empty ${blob.kind.wire} attachment was left out; the rest of the report is sent")
                 continue
             }
             // Before every request to the API: a wait another delivery was told of since this

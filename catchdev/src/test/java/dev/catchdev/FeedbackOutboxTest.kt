@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -1090,6 +1091,42 @@ class FeedbackOutboxTest {
 
         FeedbackOutbox.migrateLegacyDirectory(context) // idempotent: a no-op once there is nothing to move
         assertEquals(1, outbox().count())
+    }
+
+    /**
+     * An SDK before 0.2.1 let an empty file be attached, and the backend refuses an upload of
+     * 0 bytes, so such an entry used to ask for one on every attempt until the SDK gave up, a
+     * week later. Now the empty attachment is left out before anything is asked for, with one
+     * warning, and the report completes without it.
+     */
+    @Test
+    fun anEmptyAttachmentQueuedByAnOlderSdkIsLeftOutAndTheReportCompletes() {
+        val asked = CopyOnWriteArrayList<Long>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.path) {
+                    "/api/v1/feedback/upload-url" -> {
+                        asked += JSONObject(request.body.readUtf8()).getLong("size")
+                        MockResponse().setResponseCode(400).setBody("{\"message\":\"size must be a positive whole number of bytes\"}")
+                    }
+                    "/api/v1/feedback/report" -> ok("fb_text_only")
+                    else -> MockResponse().setResponseCode(404)
+                }
+        }
+        val empty = File(root.parentFile, "empty-from-0.2.0.txt").apply {
+            parentFile!!.mkdirs()
+            writeBytes(ByteArray(0))
+        }
+        val outbox = outbox()
+        val report = report()
+        // What 0.2.0 queued for a report with an empty file attached.
+        assertTrue(outbox.enqueue(report, listOf(PendingBlob(AttachmentKind.FILE, "text/plain", "empty.txt", annotated = false, file = empty))))
+
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_text_only"), deliver(outbox, report.reportId))
+        assertEquals("an empty attachment is never asked for", emptyList<Long>(), asked.toList())
+        assertEquals(0, outbox.count())
+        assertEquals("said once", 1, warnings().count { it.contains("an empty file attachment was left out") })
+        assertFalse("the report lists no attachment", unescaped(server.takeRequest().body.readUtf8()).contains("name=\"attachments\""))
     }
 
     // MARK: - 6c. Bytes are never destroyed without a receipt in hand
