@@ -120,7 +120,7 @@ jobs:
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
         run: |
           if [ "$DRY_RUN" = true ]; then
-            echo "Dry run of $(git rev-parse --short HEAD) on $GITHUB_REF_NAME: nothing is uploaded or tagged." >> "$GITHUB_STEP_SUMMARY"
+            echo "Dry run of $(git rev-parse --short HEAD) on $GITHUB_REF_NAME: nothing is uploaded or tagged." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           scripts/release/decide.sh >> "$GITHUB_OUTPUT"
 
@@ -138,7 +138,7 @@ jobs:
             echo "::error::The Central Portal says $NEWEST_TAG, the newest tag, isn't published."
             exit 1
           fi
-          echo "The Central Portal token works: the Portal says $NEWEST_TAG is published." >> "$GITHUB_STEP_SUMMARY"
+          echo "The Central Portal token works: the Portal says $NEWEST_TAG is published." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check the publishing secrets are set
         if: steps.decide.outputs.action == 'release'
@@ -168,7 +168,7 @@ jobs:
           ./gradlew -Dmaven.repo.local="$RUNNER_TEMP/m2" :catchdev:publishToMavenLocal
           MAVEN_REPO_URL="file://$RUNNER_TEMP/m2" VERIFY_TRIES=1 scripts/release/verify.sh "$VERSION"
           files=$(cd "$RUNNER_TEMP/m2/dev/catch/catchdev-android/$VERSION" && echo *)
-          echo "Would publish dev.catch:catchdev-android:$VERSION, built and signed here: $files" >> "$GITHUB_STEP_SUMMARY"
+          echo "Would publish dev.catch:catchdev-android:$VERSION, built and signed here: $files" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to the Central Portal and release
         if: env.DRY_RUN != 'true' && steps.decide.outputs.action == 'release'
@@ -193,7 +193,7 @@ jobs:
             sleep 60
             answer=$(scripts/release/published.sh "$VERSION") || answer="no answer"
             if [ "$answer" = true ]; then
-              echo "Uploaded $VERSION, and the Central Portal published it within $minute minutes." >> "$GITHUB_STEP_SUMMARY"
+              echo "Uploaded $VERSION, and the Central Portal published it within $minute minutes." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             echo "After $minute minutes, published: $answer"
@@ -211,11 +211,13 @@ jobs:
           git -c user.name=mecatchdev -c user.email=me@catch.dev tag --annotate "$VERSION" --message "$VERSION" "$SHA"
           commit=$(git rev-parse --short "$SHA")
           if [ "$DRY_RUN" = true ]; then
-            git push --dry-run origin "refs/tags/$VERSION" # asks the server, and sends nothing
-            echo "Would tag $commit $VERSION (annotated, by mecatchdev; the token may push it), then wait for repo1.maven.org to serve it." >> "$GITHUB_STEP_SUMMARY"
+            # Asks the server whether the token may push the tag, and sends nothing. Its output
+            # reads like a real push's, hence the prefix.
+            git push --dry-run origin "refs/tags/$VERSION" 2>&1 | sed 's/^/git push --dry-run (nothing sent): /'
+            echo "Would tag $commit $VERSION (annotated, by mecatchdev; the token may push it), then wait for repo1.maven.org to serve it." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             git push origin "refs/tags/$VERSION"
-            echo "Tagged $commit $VERSION." >> "$GITHUB_STEP_SUMMARY"
+            echo "Tagged $commit $VERSION." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check Maven Central serves it
@@ -227,4 +229,4 @@ jobs:
       - name: Say a re-run is safe
         if: failure() && steps.decide.outputs.action != ''
         run: |
-          echo "The run stopped at the step that failed, whose log says why. A re-run is safe: it checks the tags and asks the Portal before it does anything." >> "$GITHUB_STEP_SUMMARY"
+          echo "The run stopped at the step that failed, whose log says why. A re-run is safe: it checks the tags and asks the Portal before it does anything." | tee -a "$GITHUB_STEP_SUMMARY"
