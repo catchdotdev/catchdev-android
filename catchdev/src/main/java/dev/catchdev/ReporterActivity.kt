@@ -160,13 +160,15 @@ class ReporterActivity : Activity() {
         screenName = CatchDev.consumePendingScreenName()
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
+        // Before the screen is built, which shows the note when there is no screenshot: a capture
+        // that can't be encoded leaves the report without one too.
+        originalScreenshot?.let { if (!seedScreenshot(it)) screenshotMissing = true }
 
         rootFrame = FrameLayout(this).apply { setBackgroundColor(theme.bg) }
         rootFrame.addView(buildContent(), FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
         layOutEdgeToEdge(rootFrame)
 
-        originalScreenshot?.let { seedScreenshot(it) }
         refreshAttachments()
         refreshForTab()
     }
@@ -633,10 +635,11 @@ class ReporterActivity : Activity() {
 
     // MARK: - Attachments
 
-    private fun seedScreenshot(bitmap: Bitmap) {
-        encodeJpeg(bitmap)?.let {
-            attachments.add(PendingAttachment(AttachmentKind.SCREENSHOT, it, "image/jpeg", "screenshot.jpg", thumbnail = bitmap))
-        }
+    /** Attach the screen captured on open. False when it can't be encoded: then nothing is attached. */
+    private fun seedScreenshot(bitmap: Bitmap): Boolean {
+        val jpeg = encodeJpeg(bitmap) ?: return false
+        attachments.add(PendingAttachment(AttachmentKind.SCREENSHOT, jpeg, "image/jpeg", "screenshot.jpg", thumbnail = bitmap))
+        return true
     }
 
     private fun refreshAttachments() {

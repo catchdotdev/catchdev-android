@@ -2,6 +2,8 @@ package dev.catchdev
 
 import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration as AndroidConfiguration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
@@ -16,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -110,6 +113,39 @@ class MissingScreenshotTest {
 
         assertNotNull("the screenshot is attached", activity.window.decorView.findViewWithTag<View>("catchdev.reporter.attachment.0"))
         assertNull(activity.window.decorView.findViewWithTag<View>(NOTE))
+    }
+
+    /**
+     * A capture that worked but can't be encoded leaves the report without a screenshot too. A
+     * bitmap wider than JPEG allows (65,500 pixels) is one the encoder refuses, here as on a device.
+     */
+    @Test
+    @Config(sdk = [33])
+    fun aScreenshotThatCannotBeEncodedIsSaidSoToo() {
+        CatchDev.setPendingScreenshotForTesting(Bitmap.createBitmap(70_000, 1, Bitmap.Config.ARGB_8888))
+
+        val activity = Robolectric.buildActivity(ReporterActivity::class.java).setup().also { reporter = it }.get()
+
+        assertNotNull(activity.window.decorView.findViewWithTag<View>(NOTE))
+        assertNull(activity.window.decorView.findViewWithTag<View>("catchdev.reporter.attachment.0"))
+    }
+
+    /** The reporter handles a rotation itself (`android:configChanges`), so the note stays. */
+    @Test
+    @Config(sdk = [33])
+    fun theNoteStaysWhenTheScreenTurns() {
+        val activity = openReporterFrom(hostScreen { it.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) })
+        assertNotNull(activity.window.decorView.findViewWithTag<View>(NOTE))
+
+        val landscape = AndroidConfiguration(activity.resources.configuration).apply {
+            orientation = AndroidConfiguration.ORIENTATION_LANDSCAPE
+            screenWidthDp = 800
+            screenHeightDp = 400
+        }
+        reporter!!.configurationChange(landscape)
+
+        assertSame("the same screen, not a new one", activity, reporter!!.get())
+        assertNotNull("and the note is still there", activity.window.decorView.findViewWithTag<View>(NOTE))
     }
 
     /** With screenshots turned off none is expected, so there is nothing to say. */
