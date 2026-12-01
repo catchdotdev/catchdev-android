@@ -118,15 +118,20 @@ commit_not_head() {
 run "a RELEASE_COMMIT that isn't the checkout stops the build" commit_not_head
 
 central_needs_both() {
-  try ./gradlew --quiet --dry-run :catchdev:publishAndReleaseToMavenCentral
-  expect_status failure
-  expect_in "without either" "$out" "needs RELEASE_VERSION and RELEASE_COMMIT"
+  # Every task that uploads to Maven Central: the release's, the upload without the release,
+  # and plain publish, which publishes to every repository.
+  local task
+  for task in publishAndReleaseToMavenCentral publishToMavenCentral publish; do
+    try ./gradlew --quiet --dry-run ":catchdev:$task"
+    expect_status failure
+    expect_in "$task without either" "$out" "needs RELEASE_VERSION and RELEASE_COMMIT"
+  done
   try env RELEASE_VERSION="$version" ./gradlew --quiet --dry-run :catchdev:publishAndReleaseToMavenCentral
   expect_status failure
   try env RELEASE_VERSION="$version" RELEASE_COMMIT="$head" ./gradlew --quiet --dry-run :catchdev:publishAndReleaseToMavenCentral
   expect_status 0
 }
-run "publishing to Maven Central needs RELEASE_VERSION and RELEASE_COMMIT" central_needs_both
+run "publishing to Maven Central, by any task, needs RELEASE_VERSION and RELEASE_COMMIT" central_needs_both
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed"

@@ -19,6 +19,8 @@ set -euo pipefail
 version=${1:?usage: tag.sh <version> <commit>}
 commit=${2:-}
 main_ref=${MAIN_REF:-refs/remotes/origin/main}
+# The next step when this can't tag the release itself.
+by_hand="git tag --annotate --no-sign $version --message $version <commit>, then git push origin refs/tags/$version"
 
 summary() {
   echo "$1" >&2
@@ -32,7 +34,7 @@ refuse() {
 }
 
 if [ -z "$commit" ]; then
-  refuse "The POM of $version on Maven Central names no commit (<scm><tag>), so this can't tell which commit was released. Tag it by hand: git tag --annotate --no-sign $version --message $version <commit>, then git push origin refs/tags/$version."
+  refuse "The POM of $version on Maven Central names no commit (<scm><tag>), so this can't tell which commit was released. Tag it by hand: $by_hand."
 fi
 if ! [[ $commit =~ ^[0-9a-f]{40}$ ]]; then
   refuse "The POM of $version names \"$commit\" as its commit, which isn't a full commit id."
@@ -43,7 +45,7 @@ fi
 short=$(git rev-parse --short "$commit")
 if ! git merge-base --is-ancestor "$commit" "$main_ref"; then
   if [ "${DRY_RUN:-}" = false ]; then
-    refuse "The POM of $version names $short, which is not on main."
+    refuse "The POM of $version names $short, which is not on main, so this won't tag it. Find the commit that was released, and tag it by hand: $by_hand."
   fi
   echo "::warning::$short is not on main: a real run would refuse to tag it." >&2
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

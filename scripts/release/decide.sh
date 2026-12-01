@@ -144,6 +144,23 @@ if [ -n "$newest" ]; then
   case " $next " in
     *" $version "*) ;;
     *)
+      # Before calling it a typo: if one of those next versions is on Maven Central, it is a
+      # release whose run stopped before tagging it. That one gets its tag first. A jump past it,
+      # even an allowed one, would leave it untagged for good.
+      for candidate in $next; do
+        if ! candidate_published=$("${PUBLISHED_CHECK:-$here/published.sh}" "$candidate"); then
+          refuse "Couldn't ask the Central Portal whether $candidate is published (the error is above). Nothing was uploaded."
+        fi
+        case $candidate_published in
+          true)
+            refuse "$candidate is on Maven Central but has no tag: the run that released it stopped before tagging it. Re-run that run, which only tags it, or tag by hand the commit its POM names: git tag --annotate --no-sign $candidate --message $candidate <commit>, then git push origin refs/tags/$candidate. Then $version can follow it."
+            ;;
+          false) ;;
+          *)
+            refuse "The Central Portal check answered \"$candidate_published\" for $candidate, not true or false."
+            ;;
+        esac
+      done
       if [ "${ALLOW_VERSION_JUMP:-}" = true ]; then
         warn "$version isn't the next version after $newest ($next), and it goes out anyway, as allow_version_jump asks"
       else

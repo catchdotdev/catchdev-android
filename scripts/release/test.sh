@@ -16,10 +16,18 @@ export GIT_AUTHOR_NAME=release-test GIT_AUTHOR_EMAIL=release-test@example.com
 export GIT_COMMITTER_NAME=release-test GIT_COMMITTER_EMAIL=release-test@example.com
 unset GITHUB_STEP_SUMMARY GITHUB_OUTPUT DRY_RUN CI_PASSED MAIN_REF PUBLISHED_CHECK SHA ALLOW_VERSION_JUMP
 
-# The Central Portal, as decide.sh asks it: PORTAL=published, unpublished, garbage or down.
+# The Central Portal, as decide.sh asks it: PORTAL=published, unpublished, garbage or down, except
+# for the versions in PUBLISHED_VERSIONS, which are published, and those in DOWN_VERSIONS, about
+# which it doesn't answer.
 cat > "$work/portal" << 'EOF'
 #!/bin/sh
 echo "$1" >> "$PORTAL_CALLS"
+case " ${DOWN_VERSIONS:-} " in
+  *" $1 "*) echo "curl: (22) The requested URL returned error: 503" >&2; exit 22 ;;
+esac
+case " ${PUBLISHED_VERSIONS:-} " in
+  *" $1 "*) echo true; exit 0 ;;
+esac
 case $PORTAL in
   published) echo true ;;
   unpublished) echo false ;;
@@ -322,6 +330,33 @@ version_jump_tag_only() {
 }
 run "typo guard: tagging a published version uploads nothing, so the guard doesn't apply" version_jump_tag_only
 
+untagged_release() {
+  fixture 0.2.3 0.2.3 0.2.1
+  decide PUBLISHED_VERSIONS=0.2.2
+  expect status "$status" 1
+  expect_in log "$err" "0.2.2 is on Maven Central but has no tag"
+  expect_in log "$err" "Re-run that run, which only tags it, or tag by hand"
+  expect_in log "$err" "git tag --annotate --no-sign 0.2.2 --message 0.2.2 <commit>"
+  expect_not_in log "$err" "allow_version_jump"
+}
+run "untagged release: a bump after a published, untagged release says to tag that one, not to jump" untagged_release
+
+untagged_release_no_jump() {
+  fixture 0.2.3 0.2.3 0.2.1
+  decide PUBLISHED_VERSIONS=0.2.2 ALLOW_VERSION_JUMP=true
+  expect status "$status" 1
+  expect_in log "$err" "0.2.2 is on Maven Central but has no tag"
+}
+run "untagged release: allow_version_jump doesn't jump past it, which would leave it untagged" untagged_release_no_jump
+
+untagged_release_unknown() {
+  fixture 0.2.10 0.2.10 0.2.1
+  decide DOWN_VERSIONS=0.2.2 ALLOW_VERSION_JUMP=true
+  expect status "$status" 1
+  expect_in log "$err" "Couldn't ask the Central Portal whether 0.2.2 is published"
+}
+run "untagged release: no answer about the next version stops even an allowed jump" untagged_release_unknown
+
 other_tags_ignored() {
   fixture 0.2.2 0.2.2 0.2.1 v9.9.9 latest 10.0 01.0.0
   decide
@@ -369,8 +404,12 @@ ci_not_passed() {
   decide CI_PASSED=false
   expect status "$status" 1
   expect_in log "$err" "::error::CI hasn't passed on"
+  fixture 0.2.2 0.2.2 0.2.1
+  decide CI_PASSED=false PORTAL=published
+  expect "a published version to tag: status" "$status" 1
+  expect_in "a published version to tag: log" "$err" "::error::CI hasn't passed on"
 }
-run "CI not passed: a commit CI hasn't passed fails" ci_not_passed
+run "CI not passed: a commit CI hasn't passed fails, whether it would upload or only tag" ci_not_passed
 
 dry_run_on_a_branch() {
   fixture 0.2.2 0.2.2 0.2.1
@@ -605,7 +644,7 @@ tag_no_commit() {
   in_repo DRY_RUN=false "$here/tag.sh" 0.2.2 ""
   expect status "$status" 1
   expect_in log "$err" "names no commit"
-  expect_in log "$err" "Tag it by hand"
+  expect_in log "$err" "Tag it by hand: git tag --annotate --no-sign 0.2.2 --message 0.2.2 <commit>, then git push origin refs/tags/0.2.2"
   expect "origin's tag" "$(origin_tag 0.2.2)" ""
 }
 run "tag.sh: a POM that names no commit fails, and says to tag by hand" tag_no_commit
@@ -621,21 +660,38 @@ tag_not_a_commit_id() {
 }
 run "tag.sh: a commit that isn't a full id of a commit here fails" tag_not_a_commit_id
 
+# The run itself is on main: what must be on main is the commit the POM names.
 tag_not_on_main() {
   tag_fixture
   branch_off
   local topic
   topic=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" checkout --quiet main
   in_repo DRY_RUN=false "$here/tag.sh" 0.2.2 "$topic"
   expect "real run: status" "$status" 1
   expect_in "real run: log" "$err" "which is not on main"
+  expect_in "real run: log" "$err" "tag it by hand: git tag --annotate --no-sign 0.2.2 --message 0.2.2 <commit>, then git push origin refs/tags/0.2.2"
   git -C "$repo" tag --delete 0.2.2 > /dev/null 2>&1 || true
   in_repo DRY_RUN=true "$here/tag.sh" 0.2.2 "$topic"
   expect "dry run: status" "$status" 0
   expect_in "dry run: summary" "$summary" "Warning:"
   expect "origin's tag" "$(origin_tag 0.2.2)" ""
 }
-run "tag.sh: a commit not on main fails a real run, and is a warning in a dry run" tag_not_on_main
+run "tag.sh: a POM's commit not on main fails a real run, run from main, and is a warning in a dry run" tag_not_on_main
+
+tag_ambiguous_main() {
+  tag_fixture
+  branch_off
+  local topic
+  topic=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" checkout --quiet main
+  git -C "$repo" tag origin/main "$topic"
+  in_repo DRY_RUN=false "$here/tag.sh" 0.2.2 "$topic"
+  expect status "$status" 1
+  expect_in log "$err" "which is not on main"
+  expect "origin's tag" "$(origin_tag 0.2.2)" ""
+}
+run "tag.sh: a tag named origin/main doesn't put a commit on main" tag_ambiguous_main
 
 tag_dry_run() {
   local dry_run
