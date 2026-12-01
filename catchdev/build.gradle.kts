@@ -14,7 +14,8 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         // targetSdk is unused by the AAR itself, but sets the androidTest APK's target so the
         // OS doesn't show the "built for an older version of Android" dialog (which steals the
-        // window focus Espresso needs).
+        // window focus Espresso needs), and so the reporter is tested as apps that target the
+        // newest Android run it: at 36, Android 16 turns predictive back on.
         @Suppress("DEPRECATION")
         targetSdk = libs.versions.targetSdk.get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

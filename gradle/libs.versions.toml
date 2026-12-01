@@ -1,5 +1,5 @@
 [versions]
-agp = "8.7.3"
+agp = "8.9.3"
 kotlin = "2.0.21"
 coreKtx = "1.13.1"
 activity = "1.9.3"
@@ -13,8 +13,8 @@ mockwebserver = "4.12.0"
 ktlint = "12.1.1"
 mavenPublish = "0.34.0"
 minSdk = "24"
-compileSdk = "35"
-targetSdk = "35"
+compileSdk = "36"
+targetSdk = "36"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

@@ -190,6 +190,61 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * Until the report is saved, Back is refused: a send that could not be saved (here the
+     * queue's directory is a file, so nothing can be written) runs from memory, and this screen
+     * is the only one left to say how it ended. Pressed for real.
+     *
+     * On Android 16 this test APK's targetSdk (36) turns predictive back on, as it is for every
+     * app that targets 36: `onBackPressed` never runs and Back goes to the reporter's
+     * `OnBackInvokedCallback`, which is what refuses it there. Below Android 13, and on 13 to 15
+     * here (no `enableOnBackInvokedCallback` in the manifest), `onBackPressed` refuses it.
+     */
+    @Test
+    fun theBackKeyIsRefusedWhileASendThatCouldNotBeSavedIsInFlight() {
+        val heard = listenForOutcomes()
+        val root = FeedbackOutbox.defaultDirectory(ApplicationProvider.getApplicationContext())
+        root.deleteRecursively()
+        root.parentFile!!.mkdirs()
+        root.writeText("a file where the queue's directory should be") // every enqueue now fails
+        try {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("{\"id\":\"fb_unsaved\"}").setHeadersDelay(4, TimeUnit.SECONDS),
+            )
+            ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+                tag("catchdev.reporter.message").perform(typeText("Nowhere to save this"), closeSoftKeyboard())
+                tag("catchdev.reporter.send").perform(click())
+
+                // Through the Activity, not Espresso: the sending screen's spinner keeps the main
+                // thread busy. The request reaching the server means the send is past the save.
+                awaitOnActivity(scenario) { it.window.decorView.findViewWithTag<View>("catchdev.reporter.sending") != null }
+                assertNotNull("the report never reached the server", server.takeRequest(5, TimeUnit.SECONDS))
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                SystemClock.sleep(500) // a Back that got through would be finishing the reporter by now
+
+                assertEquals("Back closed the screen of a send that was not saved", Lifecycle.State.RESUMED, scenario.state)
+                scenario.onActivity { activity ->
+                    assertTrue("still sending", activity.window.decorView.findViewWithTag<View>("catchdev.reporter.sending") != null)
+                    assertEquals(
+                        "Close is offered only once the report is saved",
+                        View.INVISIBLE,
+                        activity.window.decorView.findViewWithTag<View>("catchdev.reporter.sending.close").visibility,
+                    )
+                }
+
+                // The answer arrives and the screen says how the send ended.
+                val done = "catchdev.reporter.success.done"
+                awaitOnActivity(scenario, timeoutMs = 15_000) { it.window.decorView.findViewWithTag<View>(done)?.isShown == true }
+                awaitOutcomes(heard, 1)
+                assertEquals(Triple(true, "fb_unsaved", null), heard.single())
+                tag(done).perform(click())
+                assertFinishes(scenario)
+            }
+        } finally {
+            root.delete()
+        }
+    }
+
     @Test
     fun cancelDismissesWithoutSubmitting() {
         ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
@@ -325,16 +380,26 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * The tools are Screenshot and Attach. There is no Record: until 0.2.2 a Record tool sat
+     * beside them and could only say "Screen recording is coming to the Android SDK", a button
+     * that did nothing in the host's app. The two left share the row.
+     */
     @Test
-    fun recordShowsComingSoonDialogAndKeepsReporterOpen() {
-        ActivityScenario.launch(ReporterActivity::class.java).use {
-            tag("catchdev.reporter.tool.record").perform(scrollTo(), click())
-            // Android recording is deferred → a clear "coming soon" dialog, NOT a broken/dismissed screen.
-            onView(withText(containsString("coming to the Android SDK")))
-                .inRoot(isDialog()).check(matches(isDisplayed()))
-            onView(withText("OK")).inRoot(isDialog()).perform(click())
-            // The reporter stays open + interactive.
-            tag("catchdev.reporter.message").check(matches(isDisplayed()))
+    fun theToolsAreScreenshotAndAttachWithNoRecord() {
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.tool.screenshot").perform(scrollTo()).check(matches(isDisplayed()))
+            tag("catchdev.reporter.tool.attach").perform(scrollTo()).check(matches(isDisplayed()))
+            tag("catchdev.reporter.tool.record").check(doesNotExist())
+            onView(withText("Record")).check(doesNotExist())
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val screenshot = decor.findViewWithTag<View>("catchdev.reporter.tool.screenshot")
+                val attach = decor.findViewWithTag<View>("catchdev.reporter.tool.attach")
+                assertTrue("the tools share one row", screenshot.parent === attach.parent)
+                assertEquals("the row holds the two tools and nothing else", 2, (screenshot.parent as ViewGroup).childCount)
+                assertEquals("each takes half the row", screenshot.width, attach.width)
+            }
         }
     }
 

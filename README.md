@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.1")
+    implementation("dev.catch:catchdev-android:0.2.2")
 }
 ```
 
@@ -218,7 +218,7 @@ without it. Every request has a connect and a read timeout, and an upload that m
 progress for a minute is abandoned and retried later.
 
 The queue is capped at 50 reports / 50 MB, evicting the oldest first — except that a lone
-report is never evicted for being over the byte budget (one big recording is kept, not lost).
+report is never evicted for being over the byte budget (one big attachment is kept, not lost).
 A report the backend permanently rejects (a 4xx that isn't 407/408/425/429) is dropped. So is
 a report that is still undelivered 30 days after it was written.
 
@@ -268,6 +268,7 @@ The library manifest declares two permissions, both merged into your app automat
 | Platform | Status |
 |---|---|
 | Android / Wear (API 24+) | ✅ |
+| Apps that target Android 16 (API 36), with predictive back and edge to edge | ✅ |
 | Offline queue (durable, survives app kill) | ✅ |
 | Native crash capture | ⏳ planned |
 
@@ -308,7 +309,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.1: 0.2.2, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.2: 0.2.3, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was

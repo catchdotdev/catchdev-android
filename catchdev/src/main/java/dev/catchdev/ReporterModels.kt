@@ -54,13 +54,13 @@ internal object AttachmentCap {
     }
 
     /** Which of the reporter's "Add more" tools work, given [count] attachments (in-flight reads included). */
-    data class Tools(val attach: Boolean, val record: Boolean, val screenshot: Boolean, val limitReached: Boolean)
+    data class Tools(val attach: Boolean, val screenshot: Boolean, val limitReached: Boolean)
 
     fun tools(count: Int, hasScreenshot: Boolean): Tools {
         val full = count >= MAX
         // The Screenshot tool marks up the attached screenshot, which stays possible at the
         // limit; it only ADDS one when the user removed it.
-        return Tools(attach = !full, record = !full, screenshot = !full || hasScreenshot, limitReached = full)
+        return Tools(attach = !full, screenshot = !full || hasScreenshot, limitReached = full)
     }
 }
 

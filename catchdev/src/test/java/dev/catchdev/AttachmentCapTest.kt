@@ -50,7 +50,7 @@ class AttachmentCapTest {
     @Test
     fun belowTheLimitEveryToolWorks() {
         assertEquals(
-            AttachmentCap.Tools(attach = true, record = true, screenshot = true, limitReached = false),
+            AttachmentCap.Tools(attach = true, screenshot = true, limitReached = false),
             AttachmentCap.tools(count = 9, hasScreenshot = false),
         )
     }
@@ -59,12 +59,12 @@ class AttachmentCapTest {
     fun atTheLimitTheToolsThatWouldAddAreDisabled() {
         assertEquals(
             "marking up the attached screenshot stays possible — it adds nothing",
-            AttachmentCap.Tools(attach = false, record = false, screenshot = true, limitReached = true),
+            AttachmentCap.Tools(attach = false, screenshot = true, limitReached = true),
             AttachmentCap.tools(count = 10, hasScreenshot = true),
         )
         assertEquals(
             "re-adding a removed screenshot would be an 11th attachment",
-            AttachmentCap.Tools(attach = false, record = false, screenshot = false, limitReached = true),
+            AttachmentCap.Tools(attach = false, screenshot = false, limitReached = true),
             AttachmentCap.tools(count = 10, hasScreenshot = false),
         )
     }

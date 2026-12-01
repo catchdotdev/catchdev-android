@@ -49,7 +49,7 @@ import java.util.concurrent.Executors
 /**
  * The shake-to-report sheet, rebuilt to the "Shake to report" design: report-type tabs, a
  * description with an auto-derived title, optional severity/area, multiple attachments
- * (screenshot/record/file) with annotation, an optional contact field, and a sticky Send with
+ * (screenshot/file) with annotation, an optional contact field, and a sticky Send with
  * sending/success overlays. Debugging context (device, OS, locale, timezone, session,
  * breadcrumbs) is attached silently. Self-contained programmatic Views so it works in any host
  * app on a translucent platform theme.
@@ -116,7 +116,6 @@ class ReporterActivity : Activity() {
     private lateinit var attachmentsRow: LinearLayout
     private lateinit var attachmentsScroll: HorizontalScrollView
     private lateinit var screenshotTool: View
-    private lateinit var recordTool: View
     private lateinit var attachTool: View
     private lateinit var attachmentLimitHint: TextView
     private lateinit var contactField: EditText
@@ -225,6 +224,7 @@ class ReporterActivity : Activity() {
      */
     private fun layOutEdgeToEdge(root: View) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        @Suppress("DEPRECATION") // ignored on Android 16 for apps that target it, which are always edge to edge
         window.setDecorFitsSystemWindows(false)
         @Suppress("DEPRECATION") // ignored from Android 15, where the bars are always clear
         window.statusBarColor = Color.TRANSPARENT
@@ -411,9 +411,11 @@ class ReporterActivity : Activity() {
 
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         screenshotTool = toolButton("Screenshot", R.drawable.catchdev_ic_camera, "catchdev.reporter.tool.screenshot") { annotatePrimaryScreenshot() }
-        recordTool = toolButton("Record", R.drawable.catchdev_ic_video, "catchdev.reporter.tool.record") { startRecording() }
         attachTool = toolButton("Attach", R.drawable.catchdev_ic_attach, "catchdev.reporter.tool.attach") { pickFile() }
-        val cards = listOf(screenshotTool, recordTool, attachTool)
+        // No Record tool: screen recording on Android needs MediaProjection and a foreground
+        // service, which the SDK doesn't have. A tool that could only say "coming soon" was a
+        // button that did nothing in the host's app.
+        val cards = listOf(screenshotTool, attachTool)
         // Equal-width cards, gap only BETWEEN them — so the row's outer edges line up with the
         // description/area fields above (a per-card side margin insets the outer cards, and the
         // row stops aligning with everything else in the sheet).
@@ -662,7 +664,6 @@ class ReporterActivity : Activity() {
     private fun applyAttachmentLimit() {
         val tools = AttachmentCap.tools(attachmentCount(), attachments.any { it.kind == AttachmentKind.SCREENSHOT })
         setToolEnabled(screenshotTool, tools.screenshot)
-        setToolEnabled(recordTool, tools.record)
         setToolEnabled(attachTool, tools.attach)
         attachmentLimitHint.visibility = if (tools.limitReached) View.VISIBLE else View.GONE
     }
@@ -722,13 +723,9 @@ class ReporterActivity : Activity() {
                 }
                 card.addView(img, FrameLayout.LayoutParams(MATCH, MATCH))
             }
-            AttachmentKind.RECORDING -> {
-                // `setBackgroundColor` would REPLACE the rounded drawable with a flat colour and
-                // square off the corners — keep the shape, just recolour it.
-                card.background = rounded(Color.parseColor("#18181b"), 12f)
-                card.addView(TextView(this).apply { text = "▶"; setTextColor(Color.WHITE); gravity = Gravity.CENTER }, FrameLayout.LayoutParams(MATCH, MATCH))
-            }
-            AttachmentKind.FILE -> {
+            // The Android reporter can't record the screen, so no recording reaches this strip;
+            // one that ever did would show as a file.
+            AttachmentKind.FILE, AttachmentKind.RECORDING -> {
                 val name = TextView(this).apply {
                     text = attachment.filename ?: "file"
                     setTextColor(theme.text)
@@ -818,17 +815,6 @@ class ReporterActivity : Activity() {
             type = "*/*"
         }
         startActivityForResult(intent, REQ_FILE)
-    }
-
-    private fun startRecording() {
-        if (isFinishing || isDestroyed || attachmentsFull()) return
-        // Android screen recording requires the MediaProjection permission + a foreground
-        // service; that flow is delivered separately. Surface a clear message for now.
-        AlertDialog.Builder(this)
-            .setTitle("Screen recording")
-            .setMessage("Screen recording is coming to the Android SDK. Attach a screenshot or file for now.")
-            .setPositiveButton("OK", null)
-            .show()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

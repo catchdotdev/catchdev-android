@@ -219,7 +219,6 @@ class AttachingAFileTest {
         }
 
         assertFalse(tagged<View>("catchdev.reporter.tool.attach").isEnabled)
-        assertFalse(tagged<View>("catchdev.reporter.tool.record").isEnabled)
         assertEquals(View.VISIBLE, limit.visibility)
         assertEquals("Up to 10 attachments", (limit as TextView).text.toString())
 
