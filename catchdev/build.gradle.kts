@@ -64,11 +64,39 @@ dependencies {
     androidTestImplementation(libs.mockwebserver)
 }
 
-// Single source of truth for the version: SdkInfo.VERSION (also sent to the backend as
-// `sdkVersion`). Changing it on main is what releases a version (.github/workflows/release.yml).
-val sdkVersion = Regex("VERSION = \"([^\"]+)\"")
-    .find(file("src/main/java/dev/catchdev/SdkInfo.kt").readText())
-    ?.groupValues?.get(1) ?: error("VERSION not found in SdkInfo.kt")
+// Single source of truth for the version: the one line `const val VERSION = "…"` in SdkInfo.kt
+// (also sent to the backend as `sdkVersion`). Changing it on main is what releases a version
+// (.github/workflows/release.yml). scripts/release/decide.sh reads the same line the same way: a
+// constant like PROTOCOL_VERSION, or a line in a comment, is not the version.
+val sdkVersion: String = Regex("""^\s*const val VERSION = "([^"]*)"\s*$""", RegexOption.MULTILINE)
+    .findAll(file("src/main/java/dev/catchdev/SdkInfo.kt").readText())
+    .map { it.groupValues[1] }
+    .toList()
+    .let { found ->
+        check(found.size == 1) { "SdkInfo.kt must have exactly one line `const val VERSION = \"…\"`, found $found" }
+        found.single()
+    }
+
+// A release names what it decided to upload: the version, and the commit, which goes in the POM
+// (<scm><tag>) so the workflow can tag the commit that was uploaded. The build stops before any
+// task if either isn't what it reads here, and won't publish to Maven Central without both.
+// scripts/release/test-gradle.sh tests these checks.
+val releaseVersion: String? = providers.environmentVariable("RELEASE_VERSION").orNull
+val releaseCommit: String? = providers.environmentVariable("RELEASE_COMMIT").orNull
+releaseVersion?.let {
+    check(it == sdkVersion) { "The release workflow decided to release $it, but SdkInfo.kt says $sdkVersion" }
+}
+releaseCommit?.let {
+    val head = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText.get().trim()
+    check(it == head) { "RELEASE_COMMIT is $it, but this checkout is at $head" }
+}
+gradle.taskGraph.whenReady {
+    if (allTasks.any { "MavenCentral" in it.name }) {
+        check(releaseVersion != null && releaseCommit != null) {
+            "Publishing to Maven Central needs RELEASE_VERSION and RELEASE_COMMIT: leave it to .github/workflows/release.yml"
+        }
+    }
+}
 
 // Maven Central through the Sonatype Central Portal. com.vanniktech.maven.publish is a
 // build-only plugin (it never reaches consumers) that covers the POM, the sources and javadoc
@@ -116,6 +144,7 @@ mavenPublishing {
             url.set("https://github.com/catchdotdev/catchdev-android")
             connection.set("scm:git:https://github.com/catchdotdev/catchdev-android.git")
             developerConnection.set("scm:git:ssh://git@github.com/catchdotdev/catchdev-android.git")
+            releaseCommit?.let { tag.set(it) }
         }
     }
 }

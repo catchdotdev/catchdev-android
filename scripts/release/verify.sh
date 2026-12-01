@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Waits until Maven Central serves dev.catch:catchdev-android:<version>, then checks it can be
 # installed: the POM names that version, and the AAR and the Gradle module file are beside it.
+# Prints, for $GITHUB_OUTPUT, the commit the POM names (<scm><tag>, which the release build
+# sets to the commit it uploaded; empty if it names none):
+#   commit=<full commit id>
 #
 # Environment (the tests, and the dry run, point these elsewhere):
 #   MAVEN_REPO_URL   the repository (default https://repo1.maven.org/maven2)
@@ -25,22 +28,25 @@ trap 'rm -f "$pom"' EXIT
 try=1
 until curl --silent --fail --max-time 30 --output "$pom" "$pom_url"; do
   if [ "$try" -ge "$tries" ]; then
-    fail "$pom_url isn't there after $tries tries, $interval seconds apart."
+    fail "$pom_url isn't there after $tries tries, $interval seconds apart. If the upload failed the Central Portal's validation, its Deployments page says why."
   fi
   try=$((try + 1))
   sleep "$interval"
 done
 
 # The project's own coordinates, not a dependency's: the direct children of <project>.
-coordinates=$(python3 -I - "$pom" << 'PY'
+read_pom=$(python3 -I - "$pom" << 'PY'
 import sys
 import xml.etree.ElementTree as ET
 
 ns = {"m": "http://maven.apache.org/POM/4.0.0"}
 project = ET.parse(sys.argv[1]).getroot()
 print(":".join(project.findtext(f"m:{tag}", "", ns) for tag in ("groupId", "artifactId", "version")))
+print(project.findtext("m:scm/m:tag", "", ns).strip())
 PY
 ) || fail "$pom_url isn't a POM this can read."
+coordinates=$(sed -n 1p <<< "$read_pom")
+commit=$(sed -n 2p <<< "$read_pom")
 if [ "$coordinates" != "dev.catch:catchdev-android:$version" ]; then
   fail "$pom_url is the POM of $coordinates, not dev.catch:catchdev-android:$version."
 fi
@@ -51,4 +57,7 @@ for file in "catchdev-android-$version.aar" "catchdev-android-$version.module"; 
   fi
 done
 
-echo "dev.catch:catchdev-android:$version can be installed: $dir/"
+line="dev.catch:catchdev-android:$version can be installed: $dir/ (its POM names commit ${commit:-none})"
+echo "$line" >&2
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$line" >> "$GITHUB_STEP_SUMMARY"; fi
+echo "commit=$commit"

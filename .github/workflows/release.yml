@@ -6,29 +6,36 @@ name: Release
 # To release, set SdkInfo.VERSION (catchdev/src/main/java/dev/catchdev/SdkInfo.kt) and the
 # README's install line to the new version in one change, and merge it. When the CI workflow
 # passes on that push to main, this workflow:
-#   1. reads SdkInfo.VERSION, and fails if the README installs another version;
+#   1. reads SdkInfo.VERSION, and fails if a README install line names another version;
 #   2. stops, successfully, if that version already has a tag: every push that doesn't bump
 #      the version ends here;
-#   3. refuses a version that isn't higher than the newest tag, and a commit that isn't on main;
+#   3. refuses a commit that isn't on main;
 #   4. asks the Central Portal whether the version is already published. If it is (a run that
-#      stopped after publishing), it only tags it.
-#   5. uploads and releases it (publishAndReleaseToMavenCentral), then waits for the Portal to
-#      say it is published. The plugin returns once the Portal accepts the upload, before the
-#      Portal has validated it.
-#   6. tags the commit with the version (annotated, by mecatchdev). A tag means "released".
-#   7. waits for repo1.maven.org to serve the POM, and checks the version it names.
-# Steps 1 to 4 are scripts/release/decide.sh, which CI tests (scripts/release/test.sh).
+#      stopped after publishing), it uploads nothing and goes on to step 7.
+#   5. refuses a version that isn't the next patch, minor or major after the newest tag (from
+#      0.2.1: 0.2.2, 0.3.0 or 1.0.0), since a typo would be on Maven Central for good;
+#   6. uploads and releases it (publishAndReleaseToMavenCentral). The build stops unless it reads
+#      the version decided here, and writes the commit it builds into the POM (<scm><tag>).
+#   7. waits for repo1.maven.org to serve the POM (up to an hour; 0.2.1 took about 18 minutes),
+#      checks it and the files beside it, and reads the commit it names;
+#   8. tags that commit with the version, annotated, unsigned, by mecatchdev, once it has checked
+#      the commit is on main. A tag means "released", and it is on the commit that was released,
+#      whichever run uploaded it.
+# Steps 1 to 5 are scripts/release/decide.sh, 7 is verify.sh, and 8 is tag.sh. CI tests them
+# (scripts/release/test.sh), and the build's own checks (test-gradle.sh).
 #
 # A Maven Central release is permanent: it can never be deleted or replaced. A version that has a
-# tag is never uploaded, so don't tag one by hand (publish-release.yml releases one that was).
-# A failed run can be re-run: it checks what is already done before it does anything. Re-run the
-# run that failed rather than wait for the next push: a run that only tags tags its own commit.
+# tag is never uploaded, so don't tag one by hand. If one was tagged before it was released,
+# delete that tag (git push origin :refs/tags/X) and re-run the release.
+# A failed run can be re-run: it checks what is already done before it does anything.
 #
-# Dry run: decides and runs every check, builds and signs what it would upload, and says what it
-# would publish and tag, without uploading or tagging. It can try a branch before it is merged.
-#   gh workflow run release.yml --ref <branch>               (dry_run defaults to true)
+# By hand, it is a dry run unless dry_run is false. A dry run decides and runs every check, builds
+# and signs what it would upload, and says what it would publish and tag, without uploading or
+# tagging. It can try a branch before it is merged:
+#   gh workflow run release.yml --ref <branch>
 # A real run by hand, for main once CI has passed on it (if the automatic run didn't happen):
 #   gh workflow run release.yml --ref main -f dry_run=false
+# A version jump on purpose (0.2.1 to 0.4.0, say) needs that, with -f allow_version_jump=true.
 #
 # Repository secrets (Settings → Secrets and variables → Actions):
 #   MAVEN_CENTRAL_USERNAME  Central Portal user token, username half (not the account login)
@@ -44,16 +51,23 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Decide and run every check, but upload and tag nothing
+        description: Decide and run every check, but upload and tag nothing. Only false makes the run real.
         type: boolean
         default: true
+      allow_version_jump:
+        description: Allow an upload that isn't the next patch, minor or major after the newest tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   release:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'Release (dry run)' || 'Release' }}
+    # A run is real only when CI started it, or when started by hand with dry_run exactly false.
+    # Anything else is a dry run. The same test is in name, concurrency and env below, since
+    # GitHub has no variable those three can all read.
+    name: ${{ (github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false')) && 'Release' || 'Release (dry run)' }}
     # Only a push to main that CI passed. Never a pull request: a fork's branch can be called main.
     if: >-
       github.event_name == 'workflow_dispatch' ||
@@ -62,21 +76,24 @@ jobs:
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
-    # The Portal can take up to an hour to publish, and repo1.maven.org up to another to serve it.
-    timeout-minutes: 150
+    # The build takes minutes, and repo1.maven.org can take up to an hour to serve a release.
+    timeout-minutes: 90
     permissions:
       contents: write # to push the tag
       actions: read # a run by hand checks that CI passed on its commit
-    # One release at a time, and none cancelled for another. A dry run changes nothing, so it
-    # gets a group of its own: it neither waits for a release nor takes a waiting one's place.
+    # One real release at a time, in the order they came. queue: max keeps every run waiting its
+    # turn; the default keeps one and cancels the rest. A dry run changes nothing, so it gets a
+    # group of its own: it neither waits for a release nor takes a place in the queue.
     concurrency:
-      group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && format('release-dry-run-{0}', github.run_id) || 'release' }}
+      group: ${{ (github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false')) && 'release' || format('release-dry-run-{0}', github.run_id) }}
+      queue: max
       cancel-in-progress: false
     defaults:
       run:
         shell: bash
     env:
-      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      DRY_RUN: ${{ !(github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'false')) }}
+      ALLOW_VERSION_JUMP: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.allow_version_jump == 'true' }}
       # The commit CI passed on. For a run by hand, the head of the branch it was started on.
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
@@ -119,20 +136,20 @@ jobs:
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
         run: |
-          if [ "$DRY_RUN" = true ]; then
+          if [ "$DRY_RUN" != false ]; then
             echo "Dry run of $(git rev-parse --short HEAD) on $GITHUB_REF_NAME: nothing is uploaded or tagged." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           scripts/release/decide.sh >> "$GITHUB_OUTPUT"
 
       - name: "Dry run: check the Central Portal token"
-        if: env.DRY_RUN == 'true' && steps.decide.outputs.newest_tag != ''
+        if: env.DRY_RUN != 'false' && steps.decide.outputs.newest_tag != ''
         env:
           NEWEST_TAG: ${{ steps.decide.outputs.newest_tag }}
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
         run: |
-          # A real run asks the Portal before it uploads anything, and while it waits for the
-          # release. Check the token works, and that the Portal says the newest tag is published.
+          # A real run asks the Portal before it uploads anything. Check the token works, and that
+          # the Portal says the newest tag is published.
           answer=$(scripts/release/published.sh "$NEWEST_TAG")
           if [ "$answer" != true ]; then
             echo "::error::The Central Portal says $NEWEST_TAG, the newest tag, isn't published."
@@ -158,73 +175,52 @@ jobs:
           fi
 
       - name: "Dry run: build and sign what would be uploaded"
-        if: env.DRY_RUN == 'true' && steps.decide.outputs.action == 'release'
+        if: env.DRY_RUN != 'false' && steps.decide.outputs.action == 'release'
         env:
           VERSION: ${{ steps.decide.outputs.version }}
+          RELEASE_VERSION: ${{ steps.decide.outputs.version }}
+          RELEASE_COMMIT: ${{ env.SHA }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          # The publication a real run uploads, signed with the same key, into a local repository.
+          # The publication a real run uploads, with the same checks and key, into a local repository.
           ./gradlew -Dmaven.repo.local="$RUNNER_TEMP/m2" :catchdev:publishToMavenLocal
-          MAVEN_REPO_URL="file://$RUNNER_TEMP/m2" VERIFY_TRIES=1 scripts/release/verify.sh "$VERSION"
           files=$(cd "$RUNNER_TEMP/m2/dev/catch/catchdev-android/$VERSION" && echo *)
-          echo "Would publish dev.catch:catchdev-android:$VERSION, built and signed here: $files" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Would publish dev.catch:catchdev-android:$VERSION, built and signed here: $files. A real run then waits for repo1.maven.org to serve it, and tags the commit its POM names." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to the Central Portal and release
-        if: env.DRY_RUN != 'true' && steps.decide.outputs.action == 'release'
+        if: env.DRY_RUN == 'false' && steps.decide.outputs.action == 'release'
         env:
+          RELEASE_VERSION: ${{ steps.decide.outputs.version }}
+          RELEASE_COMMIT: ${{ env.SHA }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew :catchdev:publishAndReleaseToMavenCentral
 
-      - name: Wait for the Central Portal to publish it
-        if: env.DRY_RUN != 'true' && steps.decide.outputs.action == 'release'
-        env:
-          VERSION: ${{ steps.decide.outputs.version }}
-          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-        run: |
-          # The upload returns once the Portal accepts it. The Portal then validates it and
-          # publishes it to Maven Central, which takes minutes (about 18 for 0.2.1). Tag only
-          # once it is published: a version with a tag is never uploaded again.
-          for minute in $(seq 1 60); do
-            sleep 60
-            answer=$(scripts/release/published.sh "$VERSION") || answer="no answer"
-            if [ "$answer" = true ]; then
-              echo "Uploaded $VERSION, and the Central Portal published it within $minute minutes." | tee -a "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "After $minute minutes, published: $answer"
-          done
-          message="The Central Portal hasn't published $VERSION an hour after the upload, so it isn't tagged. If validation failed, the Portal's Deployments page says why. A re-run tags it if the Portal has published it since, and uploads it again if not."
-          echo "::error::$message"
-          echo "Failed: $message" >> "$GITHUB_STEP_SUMMARY"
-          exit 1
-
-      - name: Tag
+      - name: Wait for Maven Central to serve it
+        id: served
         if: steps.decide.outputs.action == 'release' || steps.decide.outputs.action == 'tag'
         env:
           VERSION: ${{ steps.decide.outputs.version }}
+          ACTION: ${{ steps.decide.outputs.action }}
         run: |
-          git -c user.name=mecatchdev -c user.email=me@catch.dev tag --annotate "$VERSION" --message "$VERSION" "$SHA"
-          commit=$(git rev-parse --short "$SHA")
-          if [ "$DRY_RUN" = true ]; then
-            # Asks the server whether the token may push the tag, and sends nothing. Its output
-            # reads like a real push's, hence the prefix.
-            git push --dry-run origin "refs/tags/$VERSION" 2>&1 | sed 's/^/git push --dry-run (nothing sent): /'
-            echo "Would tag $commit $VERSION (annotated, by mecatchdev; the token may push it), then wait for repo1.maven.org to serve it." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            git push origin "refs/tags/$VERSION"
-            echo "Tagged $commit $VERSION." | tee -a "$GITHUB_STEP_SUMMARY"
+          # The upload returns once the Portal accepts it. The Portal then validates it and
+          # publishes it to Maven Central. The POM repo1.maven.org serves names the commit that
+          # was uploaded, which is the one to tag.
+          if [ "$DRY_RUN" != false ] && [ "$ACTION" = release ]; then
+            # Nothing was uploaded: read the POM this run built instead.
+            export MAVEN_REPO_URL="file://$RUNNER_TEMP/m2" VERIFY_TRIES=1
           fi
+          scripts/release/verify.sh "$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Check Maven Central serves it
-        if: env.DRY_RUN != 'true' && (steps.decide.outputs.action == 'release' || steps.decide.outputs.action == 'tag')
+      - name: Tag the commit the POM names
+        if: steps.decide.outputs.action == 'release' || steps.decide.outputs.action == 'tag'
         env:
           VERSION: ${{ steps.decide.outputs.version }}
-        run: scripts/release/verify.sh "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+          COMMIT: ${{ steps.served.outputs.commit }}
+        run: scripts/release/tag.sh "$VERSION" "$COMMIT"
 
       - name: Say a re-run is safe
         if: failure() && steps.decide.outputs.action != ''

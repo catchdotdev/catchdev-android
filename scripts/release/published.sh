@@ -17,15 +17,18 @@ fi
 
 url="https://central.sonatype.com/api/v1/publisher/published?namespace=dev.catch&name=catchdev-android&version=$version"
 token=$(printf '%s:%s' "$MAVEN_CENTRAL_USERNAME" "$MAVEN_CENTRAL_PASSWORD" | base64 | tr -d '\n')
+# --fail: an error status is a failure, never a body to read. --max-time: a Portal that hangs
+# can't hold a run.
 answer=$(printf 'Authorization: Bearer %s\n' "$token" |
   curl --silent --show-error --fail --max-time 30 --retry 3 --header @- "$url")
 
-# The Portal answers {"published":true} or {"published":false}.
-case $(printf '%s' "$answer" | tr -d '[:space:]') in
-  *'"published":true'*) echo true ;;
-  *'"published":false'*) echo false ;;
+# The Portal answers {"published":true} or {"published":false}: read that field, as a boolean.
+published=$(jq -r '.published | if type == "boolean" then tostring else error("not a boolean") end' \
+  <<< "$answer" 2> /dev/null || true)
+case $published in
+  true | false) echo "$published" ;;
   *)
-    echo "The Central Portal's answer says neither: $answer" >&2
+    echo "The Central Portal's answer has no true or false \"published\": $answer" >&2
     exit 1
     ;;
 esac

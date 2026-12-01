@@ -305,10 +305,14 @@ Bumping the version is the decision to release. Set `VERSION` in
 `catchdev/src/main/java/dev/catchdev/SdkInfo.kt` and the install line under
 [Installation](#installation) to the new version, in one change, and merge it to `main`. Once
 CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes that version to
-Maven Central, tags the commit with it, and checks Maven Central serves it. A push that leaves
-the version alone releases nothing.
+Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
+push that leaves the version alone releases nothing.
 
-- Don't tag a version by hand: the workflow takes a version with a tag as released.
+- A new version must be the next patch, minor or major (after 0.2.1: 0.2.2, 0.3.0 or 1.0.0), so
+  a typo can't be published for good. A jump on purpose is a run by hand:
+  `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
+- Don't tag a version by hand: the workflow takes a version with a tag as released. If one was
+  tagged before it was released, delete that tag and re-run the release.
 - A dry run says what a run would do, and uploads and tags nothing:
   `gh workflow run release.yml --ref <branch>`
 - A failed run can be re-run: it checks what is already done first.

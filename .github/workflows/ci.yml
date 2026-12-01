@@ -23,16 +23,31 @@ jobs:
       - name: Build + unit tests + lint
         run: ./gradlew assembleDebug :catchdev:testDebugUnitTest :catchdev:lint
 
-  # The scripts release.yml decides and checks a release with: a release is permanent.
+  # The scripts release.yml decides, checks and tags a release with, and the release checks in the
+  # Gradle build: a release is permanent.
   release-scripts:
     name: Release scripts
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Lint
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Lint the scripts
         run: shellcheck scripts/release/*.sh
-      - name: Test
+      - name: Lint the workflows
+        # actionlint 1.7.12, the newest, predates the concurrency key `queue` that GitHub added in
+        # May 2026, so that one finding is ignored. The image is pinned by digest.
+        run: >-
+          docker run --rm --volume "$PWD:/repo" --workdir /repo
+          rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color -ignore 'unexpected key "queue" for "concurrency" section'
+      - name: Test the release scripts
         run: scripts/release/test.sh
+      - name: Test the release checks in the Gradle build
+        run: scripts/release/test-gradle.sh
 
   instrumented:
     name: Instrumented tests (API ${{ matrix.api-level }})
