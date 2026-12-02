@@ -167,7 +167,7 @@ your behalf as a service provider, which Google doesn't count as sharing.
 | App activity → Other user-generated content | The feedback text, and the screenshot sent with it |
 | App activity → App interactions | The screens visited before the report |
 | App info and performance → Diagnostics | Device model, OS and app version, locale, and any failed requests you record |
-| Photos and videos → Photos, and Files and docs | Images and files the user attaches |
+| Photos and videos → Photos and Videos, and Files and docs | Images, videos and other files the user attaches |
 | Personal info → User IDs | The id you pass to `setUser` |
 | Personal info → Email address | An email you pass to `setUser`, or the contact field if you turn it on |
 
