@@ -320,9 +320,9 @@ object CatchDev {
      * which one it is showing, or every report names the same activity.
      *
      * Call it each time the screen changes, from the code that decides what shows. A call in each
-     * screen as it appears isn't enough: when a screen closes, the one below it doesn't appear
-     * again, and reports keep the closed one's name. What to write for Compose, for fragments and
-     * for Navigation: https://catch.dev/docs/android#screen-names-and-breadcrumbs
+     * screen as it appears isn't always enough: when a screen closes, the one below it may not make
+     * its call again, and reports keep the closed one's name. What to write for Compose, for
+     * fragments and for Navigation: https://catch.dev/docs/android#screen-names-and-breadcrumbs
      *
      * - The name belongs to the activity in front, and stays until you give it another: while the
      *   user goes elsewhere and comes back, when the device is rotated, and after [reset].

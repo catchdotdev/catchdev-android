@@ -114,12 +114,12 @@ CatchDev.setScreen("Cart")
 ```
 
 A name stays until you give another. Call `setScreen` each time the screen changes, from the code
-that decides what shows. A call in each screen as it appears isn't enough: when a screen closes, the
-one below it doesn't appear again, and reports keep the closed one's name.
+that decides what shows. A call in each screen as it appears isn't always enough: when a screen
+closes, the one below it may not make its call again, and reports keep the closed one's name.
 
 ### Compose with Navigation
 
-One effect names every screen. Add it where you create the controller:
+One effect names every screen in the `NavHost`. Add it where you create the controller:
 
 ```kotlin
 val navController = rememberNavController()
@@ -134,12 +134,14 @@ The `route` is the pattern you declared, without its values: `profile/{userId}`.
 route it starts with the class and its package: `com.example.shop.Profile/{userId}`. Pass
 `it.destination.route?.substringAfterLast('.')` to leave the package out.
 
-If a destination has a `NavHost` of its own, add the same effect for that controller too, and leave
-the destination out of the outer one:
+If a destination shows several screens of its own (a `NavHost`, tabs or a pager), add an effect for
+them too, and leave the destination out of the outer one:
 
 ```kotlin
 entry?.takeIf { it.destination.route != "main" }?.let { CatchDev.setScreen(it.destination.route) }
 ```
+
+A screen your app shows in place of the `NavHost`, such as a login screen, needs the effect below.
 
 ### Compose without Navigation
 
@@ -157,7 +159,8 @@ LifecycleResumeEffect(screen) {
 send its `toString()`, which contains the key's values.
 
 `LifecycleResumeEffect` is in `androidx.lifecycle.compose`, which comes with Compose UI 1.7. With an
-older one, add `androidx.lifecycle:lifecycle-runtime-compose`, 2.7.0 or later.
+older one, add `androidx.lifecycle:lifecycle-runtime-compose`: 2.7.0, or 2.8.3 or later. The versions
+between can crash there.
 
 ### Fragments with Navigation
 
