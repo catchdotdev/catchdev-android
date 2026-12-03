@@ -113,7 +113,8 @@ do, tell the SDK which one is showing. Otherwise every report comes from the sam
 CatchDev.setScreen("Cart")
 ```
 
-With Navigation, one listener names them all. In Compose, add it where you create the controller:
+**With Navigation**, one listener names them all. In Compose, add it where you create the
+controller:
 
 ```kotlin
 val navController = rememberNavController()
@@ -124,6 +125,10 @@ LaunchedEffect(navController) {
 }
 ```
 
+The `route` is the pattern you declared, without its values: `profile/{userId}`. For a type-safe
+route it starts with the class and its package: `com.example.shop.Profile/{userId}`. Pass
+`destination.route?.substringAfterLast('.')` to leave the package out.
+
 With fragments, add it in your activity's `onCreate`, after `setContentView`:
 
 ```kotlin
@@ -133,16 +138,34 @@ navHost.navController.addOnDestinationChangedListener { _, destination, _ ->
 }
 ```
 
-Without Navigation, name each screen when it shows: from a `LaunchedEffect` in Compose, or from a
-fragment's `onResume`.
+The `label` is the `android:label` in your graph, without the values of its arguments, and in the
+user's language if you translate it. A destination without a label goes by the activity.
 
-- A name belongs to the activity in front, and stays until you give it another: while the user
-  goes elsewhere and comes back, when the device is rotated, and after `reset()`.
-- A new name adds the screen to the trail. The same name again doesn't.
+**Without Navigation**, name each screen when it shows. In Compose, do it in the screen's
+composable:
+
+```kotlin
+LaunchedEffect(Unit) { CatchDev.setScreen("Cart") }
+```
+
+With fragments, do it in the fragment's `onResume`:
+
+```kotlin
+override fun onResume() {
+    super.onResume()
+    CatchDev.setScreen("Cart")
+}
+```
+
+Don't clear the name when a screen goes. The next screen gives its own, and may have done so
+already.
+
+- A name belongs to the activity in front, and stays until you give another: while the user goes
+  elsewhere and comes back, when the device is rotated, and after `reset()`.
+- A new name adds the screen to the trail. Giving the name it already has doesn't.
 - `null` or a blank name goes back to the activity's own.
-- In an activity's `onCreate`, call it after `super.onCreate()`.
-- A name is cut to 200 characters. Don't put personal data in it. Navigation's `route` has none: it
-  is the pattern you declared, `profile/{userId}`, without the id.
+- In an activity's `onCreate`, call `setScreen` after `super.onCreate()`.
+- A name is cut to 200 characters. Don't put personal data in it.
 
 The SDK still records activities by itself, so in such an app the trail can start with
 `MainActivity`, which shows before the first of its screens does. Set
