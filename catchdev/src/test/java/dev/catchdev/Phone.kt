@@ -206,6 +206,7 @@ abstract class HostActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val (aboveSuper, inOnCreate) = written
         writeNextOnCreate({}, {})
+        title = applicationInfo.loadLabel(packageManager) // the default in an app; Robolectric's is the class's full name
         aboveSuper()
         super.onCreate(savedInstanceState)
         inOnCreate()

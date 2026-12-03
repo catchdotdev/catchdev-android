@@ -1,11 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Allow cleartext HTTP so instrumented tests can hit a local MockWebServer (and the local
-     backend of RealBackendTest). The version stands in for a host app's, which the reports
-     carry as appVersion/appBuild: a library's test APK has none of its own. -->
+     backend of RealBackendTest). The version and the label stand in for a host app's: a library's
+     test APK has neither of its own. Reports carry the version as appVersion/appBuild, and without
+     a label an activity's title would be its full class name. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     android:versionCode="1"
     android:versionName="1.0-test">
-    <application android:usesCleartextTraffic="true">
+    <application
+        android:label="Host app"
+        android:usesCleartextTraffic="true">
         <!-- A plain host screen for the real-capture test (ScreenshotCaptureTest). Test APK only. -->
         <activity
             android:name="dev.catchdev.CaptureHostActivity"

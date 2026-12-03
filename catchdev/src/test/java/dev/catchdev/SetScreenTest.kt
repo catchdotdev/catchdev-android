@@ -64,7 +64,7 @@ class SetScreenTest {
     @Test
     fun withoutANameAScreenGoesByItsActivitysTitleOrElseItsClass() {
         phone.startSdk()
-        phone.open(MainActivity::class) { title = applicationInfo.loadLabel(packageManager) } // the default title
+        phone.open(MainActivity::class)
         phone.open(ProductActivity::class) { title = "Blue shoes" }
 
         assertReport("Blue shoes", "MainActivity", "Blue shoes")
