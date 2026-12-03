@@ -119,7 +119,8 @@ class RealBackendTest {
         }
     }
 
-    // check: android <run>-bug <sdk version> type=bug severity=annoying area=Payments email=reporter@example.test
+    // The one flow whose screen the app has named, as an app that shows them all in one activity does.
+    // check: android <run>-bug <sdk version> type=bug severity=annoying area=Payments email=reporter@example.test screenName=Checkout meta.catchdev.breadcrumbs~=Checkout
     @Test
     fun sendsABugReportWithItsSeverityAreaAndContactEmail() {
         assumeStep("")
@@ -127,7 +128,7 @@ class RealBackendTest {
         CatchDev.isContactFieldEnabled = true
         startAfresh(key, run)
 
-        reportFromAHostScreen {
+        reportFromAHostScreen(named = "Checkout") {
             tag("catchdev.reporter.tab.bug").perform(click())
             tag("catchdev.reporter.severity.annoying").perform(click())
             tag("catchdev.reporter.area").perform(scrollTo(), click())
@@ -269,11 +270,13 @@ class RealBackendTest {
 
     /**
      * Open the reporter over a host app's screen, so the report carries a real screenshot and
-     * screen name, as one from a customer's app would, then go through [flow] in it.
+     * screen name, as one from a customer's app would, then go through [flow] in it. The screen
+     * goes by what the app calls it ([named]), or else by its activity.
      */
-    private fun reportFromAHostScreen(flow: () -> Unit) {
+    private fun reportFromAHostScreen(named: String? = null, flow: () -> Unit) {
         ActivityScenario.launch(CaptureHostActivity::class.java).use {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync() // the host has drawn
+            if (named != null) CatchDev.setScreen(named)
             CatchDev.presentReporter()
             waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
             // The check afterwards wants the screenshot. Say so here if the capture failed

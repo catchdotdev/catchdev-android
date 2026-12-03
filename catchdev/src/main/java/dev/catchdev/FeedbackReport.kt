@@ -14,7 +14,7 @@ internal class FeedbackReport(message: String) {
      * Cut to [MAX_MESSAGE_LENGTH] here, where every report is built (a new one, or one read back
      * from the outbox), so no caller can send more than the backend takes.
      */
-    val message: String = capMessage(message)
+    val message: String = message.capped(MAX_MESSAGE_LENGTH)
 
     var type: ReportType = ReportType.FEEDBACK
     var severity: Severity? = null
@@ -144,16 +144,6 @@ internal class FeedbackReport(message: String) {
          */
         const val MAX_MESSAGE_LENGTH = 5_000
 
-        /**
-         * [text] cut to [MAX_MESSAGE_LENGTH] UTF-16 units, which is how the backend counts, and
-         * never between the two halves of a surrogate pair: half an emoji goes out as `?`.
-         */
-        fun capMessage(text: String): String {
-            if (text.length <= MAX_MESSAGE_LENGTH) return text
-            val end = if (Character.isHighSurrogate(text[MAX_MESSAGE_LENGTH - 1])) MAX_MESSAGE_LENGTH - 1 else MAX_MESSAGE_LENGTH
-            return text.substring(0, end)
-        }
-
         /** Rebuild a report persisted by [toJson]; null when the payload is unusable. */
         fun fromJson(json: JSONObject): FeedbackReport? {
             val message = json.stringOrNull("message") ?: return null
@@ -218,6 +208,15 @@ internal class FeedbackReport(message: String) {
             return formatter.format(Date())
         }
     }
+}
+
+/**
+ * Cut to [max] UTF-16 units, which is how the backend counts, and never between the two halves of
+ * a surrogate pair: half an emoji goes out as `?`.
+ */
+internal fun String.capped(max: Int): String {
+    if (length <= max) return this
+    return substring(0, if (Character.isHighSurrogate(this[max - 1])) max - 1 else max)
 }
 
 /** `null` (not `""`) for a missing/blank key — `optString` alone can't tell them apart. */

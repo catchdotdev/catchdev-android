@@ -11,6 +11,15 @@
             android:name="dev.catchdev.CaptureHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- Screens that name themselves (NamedScreenTest). Test APK only. -->
+        <activity
+            android:name="dev.catchdev.NamedHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="dev.catchdev.TranslucentHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- Documents a test hands the reporter as the system picker would (TestDocuments). Test APK only. -->
         <provider
             android:name="dev.catchdev.TestDocuments"

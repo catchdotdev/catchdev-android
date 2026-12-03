@@ -60,18 +60,7 @@ class ExampleAppTest {
      */
     @Test
     fun aReportSentFromTheAppCarriesItsScreenshotAndWhatTheAppSet() {
-        val server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse =
-                when (request.path) {
-                    "/api/v1/feedback/upload-url" ->
-                        MockResponse().setBody("{\"uploadUrl\":\"${server.url("/upload/shot")}\",\"key\":\"feedback/uploads/shot.jpg\"}")
-                    "/upload/shot" -> MockResponse()
-                    "/api/v1/feedback/report" -> MockResponse().setBody("{\"id\":\"fb_example\",\"attachments\":1}")
-                    else -> MockResponse().setResponseCode(404)
-                }
-        }
-        server.start()
+        val server = startServer()
         try {
             launchApp("test-key", server.url("/").toString()).use {
                 onView(withText("Send feedback manually")).perform(click())
@@ -127,6 +116,39 @@ class ExampleAppTest {
         }
     }
 
+    /**
+     * The example shows its cart in the same activity as its first screen, and says so to the SDK.
+     * The report is from the cart, and the user got there from the activity's own screen.
+     */
+    @Test
+    fun aReportSentFromASecondScreenOfTheSameActivityHasTheNameTheAppGaveIt() {
+        val server = startServer()
+        try {
+            launchApp("test-key", server.url("/").toString()).use {
+                onView(withText("Open the cart")).perform(click())
+                onView(withText("Send feedback manually")).perform(click())
+                waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
+                tag("catchdev.reporter.message").perform(scrollTo(), click(), typeText("The total is wrong"))
+                tag("catchdev.reporter.send").perform(click())
+                waitUntilShown(withText("Report sent"), 60_000)
+
+                val report = generateSequence { server.takeRequest(5, TimeUnit.SECONDS) }
+                    .first { it.path == "/api/v1/feedback/report" }
+                val body = report.body.readUtf8()
+                assertEquals("Cart", field(body, "screenName"))
+                val breadcrumbs = JSONObject(field(body, "meta")!!).getJSONArray("catchdev.breadcrumbs")
+                val trail = List(breadcrumbs.length()) { breadcrumbs.getJSONObject(it).getString("screen") }
+                // Before these come the screens of the tests that ran earlier in this process.
+                assertEquals("the whole trail: $trail", listOf("MainActivity", "Cart"), trail.takeLast(2))
+
+                tag("catchdev.reporter.success.done").perform(click())
+                waitUntilShown(withText("Close the cart"), 10_000)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
     // What the example itself sets, and not what the library's own e2e tests set: its
     // environment, no user and no metadata.
     // check: android <run>-example <sdk version> environment=development userId=- meta.e2eRun=- screenName=MainActivity appVersion=1.0 appBuild=1
@@ -174,6 +196,23 @@ class ExampleAppTest {
     }
 
     // MARK: - Helpers
+
+    /** A backend on the device that takes a report and the screenshot that goes with it. */
+    private fun startServer(): MockWebServer {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.path) {
+                    "/api/v1/feedback/upload-url" ->
+                        MockResponse().setBody("{\"uploadUrl\":\"${server.url("/upload/shot")}\",\"key\":\"feedback/uploads/shot.jpg\"}")
+                    "/upload/shot" -> MockResponse()
+                    "/api/v1/feedback/report" -> MockResponse().setBody("{\"id\":\"fb_example\",\"attachments\":1}")
+                    else -> MockResponse().setResponseCode(404)
+                }
+        }
+        server.start()
+        return server
+    }
 
     /** The app's launch, told which backend to use the way a shell would tell it. */
     private fun launchApp(apiKey: String, endpoint: String): ActivityScenario<MainActivity> =

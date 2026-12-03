@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -30,6 +31,11 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class WhatAReportCarriesTest {
+    @get:Rule
+    val phone = Phone()
+
+    class MainActivity : HostActivity()
+
     private lateinit var server: MockWebServer
     private lateinit var context: Context
 
@@ -119,7 +125,8 @@ class WhatAReportCarriesTest {
     /** The last 20 screens, oldest first, each with when it was shown. */
     @Test
     fun aReportCarriesTheLastTwentyScreensVisited() {
-        for (n in 1..25) CatchDev.recordBreadcrumb("Screen $n")
+        phone.open(MainActivity::class)
+        for (n in 1..25) CatchDev.setScreen("Screen $n")
 
         val trail = send("after 25 screens").meta().getJSONArray("catchdev.breadcrumbs")
 

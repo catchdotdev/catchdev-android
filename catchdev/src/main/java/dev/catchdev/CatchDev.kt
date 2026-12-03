@@ -46,8 +46,6 @@ object CatchDev {
     private const val TAG = "CatchDev"
     private const val CAPTURE_WATCHDOG_MS = 8_000L
 
-    private const val BREADCRUMB_CAPACITY = 20
-
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
@@ -91,9 +89,10 @@ object CatchDev {
     private var listener: OnFeedbackSentListener? = null
     private var debugLogging = false
 
-    private var breadcrumbsEnabled = true
     private var networkCaptureEnabled = false
-    private val breadcrumbs = ArrayDeque<Breadcrumb>()
+
+    /** Has a lock of its own, which may be taken under [lock] and never the other way round. */
+    private val screens = Screens()
 
     private var shakeEnabled = true
     private var contactFieldEnabled = false
@@ -230,7 +229,7 @@ object CatchDev {
         synchronized(lock) {
             user = null
             metadata = emptyMap()
-            breadcrumbs.clear()
+            screens.clearTrail()
             // Under the lock submit() snapshots the user with, so a report has the old user and
             // the old session, or the new session and no user.
             SessionInfo.rotate()
@@ -313,15 +312,46 @@ object CatchDev {
         set(value) = synchronized(lock) { screenshotAttachmentEnabled = value }
 
     /**
-     * Whether the SDK records the screens the user visits (by activity), sent with each report
-     * as its breadcrumbs. Defaults to `true`. Turn it off if screen titles can contain personal
-     * data: no new screens are recorded, though each report still names the screen it was sent
-     * from. The same switch as iOS's `isAutomaticBreadcrumbsEnabled`.
+     * Name the screen that is showing now. A report sent from it carries the name, and so does the
+     * trail of screens visited, which goes with each report as its breadcrumbs.
+     *
+     * Without a name a screen goes by its activity: the activity's title, or else its class name.
+     * An app that shows all its screens in one activity (Jetpack Compose, or fragments) has to say
+     * which one it is showing, or every report names the same activity. With Navigation, once:
+     *
+     * ```kotlin
+     * navController.addOnDestinationChangedListener { _, destination, _ ->
+     *     CatchDev.setScreen(destination.label?.toString() ?: destination.route)
+     * }
+     * ```
+     *
+     * - The name belongs to the activity in front, and stays until you give it another: while the
+     *   user goes elsewhere and comes back, when the device is rotated, and after [reset].
+     * - A new name adds the screen to the trail, the same name again doesn't. With
+     *   [isAutomaticBreadcrumbsEnabled] off, the trail holds only the screens you name.
+     * - `null` or a blank name goes back to the activity's own.
+     * - In an activity's `onCreate`, call it after `super.onCreate()`.
+     * - It is cut to 200 characters. Don't put personal data in it: name the screen, not whose it is.
+     *
+     * Call it from any thread and at any time. While there is no activity, or before [start], the
+     * name waits for the next activity.
+     */
+    @JvmStatic
+    fun setScreen(name: String?) = screens.setName(name)
+
+    /**
+     * Whether the SDK records the screens the user visits by itself (by activity), sent with each
+     * report as its breadcrumbs. Defaults to `true`. Turn it off if screen titles can contain
+     * personal data: the trail then holds only the screens you name with [setScreen], though each
+     * report still names the screen it was sent from. The same switch as iOS's
+     * `isAutomaticBreadcrumbsEnabled`.
      */
     @JvmStatic
     var isAutomaticBreadcrumbsEnabled: Boolean
-        get() = synchronized(lock) { breadcrumbsEnabled }
-        set(value) = synchronized(lock) { breadcrumbsEnabled = value }
+        get() = screens.recordsUnnamed
+        set(value) {
+            screens.recordsUnnamed = value
+        }
 
     /** Print SDK diagnostics to logcat (tag `CatchDev`). Off by default. */
     @JvmStatic
@@ -382,7 +412,7 @@ object CatchDev {
                 Log.w(TAG, "presentReporter(): no foreground activity available — ignored.")
                 return@post
             }
-            pendingScreenName = ScreenName.of(activity)
+            pendingScreenName = screens.nameOf(activity)
             val launch = {
                 try {
                     activity.startActivity(Intent(activity, ReporterActivity::class.java))
@@ -437,12 +467,6 @@ object CatchDev {
     /** Configured end-user id, for the reporter's "User ID" diagnostic row. */
     internal fun currentUserId(): String? = synchronized(lock) { user?.id }
 
-    /** Number of breadcrumbs currently in the trail, for the diagnostics summary. */
-    internal fun breadcrumbCount(): Int = synchronized(lock) { breadcrumbs.size }
-
-    /** The trail is process-wide, so tests start from an empty one. */
-    internal fun clearBreadcrumbsForTesting() = synchronized(lock) { breadcrumbs.clear() }
-
     internal fun isNetworkCaptureOn(): Boolean = synchronized(lock) { networkCaptureEnabled }
 
     /**
@@ -484,7 +508,7 @@ object CatchDev {
             snapshotUser = user
             snapshotMeta = metadata
             snapshotEnv = environment
-            snapshotBreadcrumbs = breadcrumbs.toList()
+            snapshotBreadcrumbs = screens.trail()
             snapshotSession = SessionInfo.sessionId // with the user: reset() rotates it under this lock
             captureOn = networkCaptureEnabled
         }
@@ -635,6 +659,7 @@ object CatchDev {
         outbox = null
         delivery = null
         purgeOnStart = false
+        screens.forgetForTesting()
     }
 
     /**
@@ -790,6 +815,7 @@ object CatchDev {
         sensorManager = application.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         shakeDetector = ShakeDetector(::onShake).also { it.isEnabled = isShakeToReportEnabled }
 
+        application.registerActivityLifecycleCallbacks(screens)
         application.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -799,7 +825,6 @@ object CatchDev {
                 override fun onActivityResumed(activity: Activity) {
                     if (activity is ReporterActivity || activity is AnnotateActivity) return
                     currentActivity = WeakReference(activity)
-                    recordBreadcrumb(ScreenName.of(activity))
                     registerSensor()
                 }
 
@@ -859,14 +884,5 @@ object CatchDev {
 
     private fun onShake() {
         if (isShakeToReportEnabled) presentReporter()
-    }
-
-    /** Append a visited screen to the bounded breadcrumb trail (no-op when disabled). */
-    internal fun recordBreadcrumb(screen: String) {
-        synchronized(lock) {
-            if (!breadcrumbsEnabled) return
-            breadcrumbs.addLast(Breadcrumb(screen, Timestamps.now()))
-            while (breadcrumbs.size > BREADCRUMB_CAPACITY) breadcrumbs.removeFirst()
-        }
     }
 }

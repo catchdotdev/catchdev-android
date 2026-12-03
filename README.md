@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.2")
+    implementation("dev.catch:catchdev-android:0.2.3")
 }
 ```
 
@@ -80,7 +80,8 @@ default.
 CatchDev.start(context, apiKey)                 // + optional https endpoint for self-hosted/local
 CatchDev.setUser(id, email)                     // attach an end-user identity
 CatchDev.reset()                                // on sign-out: forget the user, delete queued reports
-CatchDev.setMetadata(mapOf("screen" to "Cart")) // custom key/values
+CatchDev.setScreen("Cart")                      // name the screen that is showing: see Screen names
+CatchDev.setMetadata(mapOf("plan" to "pro"))    // custom key/values
 CatchDev.setEnvironment("production")           // tag the environment
 CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
 
@@ -89,7 +90,7 @@ CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
 // scrolling wheel, so a long list is fine. Area stays optional — the wheel has a
 // "None" row. Set an empty list to hide the Area field entirely.
 CatchDev.areas = listOf("Checkout", "Search", "Profile", "Notifications")
-CatchDev.isAutomaticBreadcrumbsEnabled = false  // stop recording visited screens
+CatchDev.isAutomaticBreadcrumbsEnabled = false  // record only the screens you name
 CatchDev.isNetworkCaptureEnabled = true         // include failed requests you record
 CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
 CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback
@@ -98,6 +99,54 @@ CatchDev.presentReporter()                      // open the reporter manually
 
 The full options reference, including a failed-request recorder for OkHttp:
 [catch.dev/docs/android](https://catch.dev/docs/android#_4-options).
+
+## Screen names
+
+A report says which screen it was sent from, and which screens the user visited before it. The SDK
+calls a screen by its activity: the activity's title, or its class name when the title is the app's
+name.
+
+If your app shows several screens in one activity, as apps built with Jetpack Compose or fragments
+do, tell the SDK which one is showing. Otherwise every report comes from the same activity.
+
+```kotlin
+CatchDev.setScreen("Cart")
+```
+
+With Navigation, one listener names them all. In Compose, add it where you create the controller:
+
+```kotlin
+val navController = rememberNavController()
+LaunchedEffect(navController) {
+    navController.addOnDestinationChangedListener { _, destination, _ ->
+        CatchDev.setScreen(destination.route)
+    }
+}
+```
+
+With fragments, add it in your activity's `onCreate`, after `setContentView`:
+
+```kotlin
+val navHost = supportFragmentManager.findFragmentById(R.id.nav_host) as NavHostFragment
+navHost.navController.addOnDestinationChangedListener { _, destination, _ ->
+    CatchDev.setScreen(destination.label?.toString())
+}
+```
+
+Without Navigation, name each screen when it shows: from a `LaunchedEffect` in Compose, or from a
+fragment's `onResume`.
+
+- A name belongs to the activity in front, and stays until you give it another: while the user
+  goes elsewhere and comes back, when the device is rotated, and after `reset()`.
+- A new name adds the screen to the trail. The same name again doesn't.
+- `null` or a blank name goes back to the activity's own.
+- In an activity's `onCreate`, call it after `super.onCreate()`.
+- A name is cut to 200 characters. Don't put personal data in it. Navigation's `route` has none: it
+  is the pattern you declared, `profile/{userId}`, without the id.
+
+The SDK still records activities by itself, so in such an app the trail can start with
+`MainActivity`, which shows before the first of its screens does. Set
+`CatchDev.isAutomaticBreadcrumbsEnabled = false` to record only the screens you name.
 
 ## How it works
 
@@ -197,7 +246,7 @@ It deletes every report still queued on the device, attachments included: they a
 and the listener is not called for them. Files a closed reporter left staged go too. It also
 clears the identity set with `setUser` / `setUserEmail`, the custom metadata, the breadcrumb
 trail and the failed requests you recorded, and starts a new session id, so reports sent before
-and after can't be linked by it.
+and after can't be linked by it. The screen that is showing keeps the name you gave it.
 The SDK stays started with the same key, endpoint, environment and options, so set any app-wide
 metadata again afterwards. A report whose upload is already under way may still arrive. If you
 call `reset` before `start`, the queue is deleted when `start` is next called.
@@ -309,7 +358,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.2: 0.2.3, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.3: 0.2.4, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was

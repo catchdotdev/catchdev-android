@@ -34,6 +34,7 @@ public class JavaApiTest {
         CatchDev.setUser(null, null);
         CatchDev.setMetadata(Collections.<String, String>emptyMap());
         CatchDev.setEnvironment(null);
+        CatchDev.setScreen(null);
         CatchDev.setAreas(CatchDev.DEFAULT_AREAS);
         CatchDev.setContactFieldEnabled(false);
         CatchDev.setScreenshotAttachmentEnabled(true);
@@ -51,6 +52,7 @@ public class JavaApiTest {
         CatchDev.setMetadata(Collections.singletonMap("screen", "Checkout"));
         CatchDev.putMetadata("cartId", "42");
         CatchDev.setEnvironment("production");
+        CatchDev.setScreen("Checkout");
         CatchDev.setAreas(Arrays.asList("Checkout", "Search"));
         CatchDev.setContactFieldEnabled(true);
         CatchDev.setScreenshotAttachmentEnabled(false);

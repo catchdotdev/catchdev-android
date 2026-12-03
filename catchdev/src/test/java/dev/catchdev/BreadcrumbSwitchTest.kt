@@ -1,8 +1,7 @@
 package dev.catchdev
 
-import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -10,34 +9,30 @@ import org.robolectric.annotation.Config
 
 /**
  * [CatchDev.isAutomaticBreadcrumbsEnabled], the same switch as iOS: off stops new screens
- * joining the trail, and on resumes it. The trail is process-wide, so each test starts empty.
+ * joining the trail, and on resumes it. What the app names itself joins either way: [SetScreenTest].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class BreadcrumbSwitchTest {
-    @Before
-    fun setUp() {
-        CatchDev.isAutomaticBreadcrumbsEnabled = true
-        CatchDev.clearBreadcrumbsForTesting()
-    }
+    @get:Rule
+    val phone = Phone()
 
-    @After
-    fun tearDown() {
-        CatchDev.isAutomaticBreadcrumbsEnabled = true
-        CatchDev.clearBreadcrumbsForTesting()
-    }
+    class HomeActivity : HostActivity()
+    class CheckoutActivity : HostActivity()
+    class ReceiptActivity : HostActivity()
 
     @Test
     fun offStopsNewScreensAndOnResumes() {
-        CatchDev.recordBreadcrumb("Home")
-        assertEquals(1, CatchDev.breadcrumbCount())
+        phone.startSdk()
+        phone.open(HomeActivity::class)
+        assertEquals(listOf("HomeActivity"), phone.report().trail)
 
         CatchDev.isAutomaticBreadcrumbsEnabled = false
-        CatchDev.recordBreadcrumb("Checkout")
-        assertEquals(1, CatchDev.breadcrumbCount())
+        phone.open(CheckoutActivity::class)
+        assertEquals(listOf("HomeActivity"), phone.report().trail)
 
         CatchDev.isAutomaticBreadcrumbsEnabled = true
-        CatchDev.recordBreadcrumb("Receipt")
-        assertEquals(2, CatchDev.breadcrumbCount())
+        phone.open(ReceiptActivity::class)
+        assertEquals(listOf("HomeActivity", "ReceiptActivity"), phone.report().trail)
     }
 }

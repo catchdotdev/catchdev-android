@@ -25,6 +25,31 @@ class MainActivity : Activity() {
         CatchDev.start(this, apiKey, intent?.getStringExtra(EXTRA_ENDPOINT))
         CatchDev.setEnvironment("development")
 
+        showHome()
+
+        // Open the reporter straight away, for iterating on the modal itself without re-tapping
+        // the button on every run. Set it in the Android Studio run configuration's
+        // "Launch Flags" field:  --ez openReporter true
+        // (or from a shell: adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true)
+        openReporterOnResume = intent?.getBooleanExtra(EXTRA_OPEN_REPORTER, false) == true
+    }
+
+    /** The first screen. The app gives it no name, so a report calls it by the activity: "MainActivity". */
+    private fun showHome() {
+        CatchDev.setScreen(null)
+        show("Shake the device to report feedback", "Open the cart") { showCart() }
+    }
+
+    /**
+     * A second screen in the same activity, as an app built with Jetpack Compose or fragments has
+     * them. The SDK can't tell the two apart by themselves, so the app says which one is showing.
+     */
+    private fun showCart() {
+        CatchDev.setScreen("Cart")
+        show("The cart is empty", "Close the cart") { showHome() }
+    }
+
+    private fun show(text: String, button: String, onClick: () -> Unit) {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -32,23 +57,23 @@ class MainActivity : Activity() {
         }
         layout.addView(
             TextView(this).apply {
-                text = "Shake the device to report feedback"
+                this.text = text
                 gravity = Gravity.CENTER
             },
         )
         layout.addView(
             Button(this).apply {
-                text = "Send feedback manually"
+                this.text = "Send feedback manually"
                 setOnClickListener { CatchDev.presentReporter() }
             },
         )
+        layout.addView(
+            Button(this).apply {
+                this.text = button
+                setOnClickListener { onClick() }
+            },
+        )
         setContentView(layout)
-
-        // Open the reporter straight away, for iterating on the modal itself without re-tapping
-        // the button on every run. Set it in the Android Studio run configuration's
-        // "Launch Flags" field:  --ez openReporter true
-        // (or from a shell: adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true)
-        openReporterOnResume = intent?.getBooleanExtra(EXTRA_OPEN_REPORTER, false) == true
     }
 
     override fun onResume() {

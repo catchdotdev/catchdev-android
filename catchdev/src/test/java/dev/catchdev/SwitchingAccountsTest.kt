@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -32,6 +33,11 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class SwitchingAccountsTest {
+    @get:Rule
+    val phone = Phone()
+
+    class MainActivity : HostActivity()
+
     /** (success, feedbackId, error) as handed to the host's listener, in order. */
     private val heard = CopyOnWriteArrayList<Triple<Boolean, String?, Throwable?>>()
 
@@ -96,7 +102,7 @@ class SwitchingAccountsTest {
         CatchDev.setMetadata(mapOf("cartId" to "42"))
         CatchDev.isNetworkCaptureEnabled = true
         CatchDev.recordFailedRequest("GET", "https://api.example.com/orders/1", 500)
-        CatchDev.recordBreadcrumb("Orders of the first user")
+        phone.open(MainActivity::class) { CatchDev.setScreen("Orders of the first user") }
         server.enqueue(MockResponse().setResponseCode(503))
         assertEquals(OutboxDelivery.Outcome.Queued, submit("the first user's report"))
         assertEquals(1, outbox().count())
