@@ -3,6 +3,7 @@ package dev.catchdev
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -11,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.lang.ref.WeakReference
@@ -223,6 +225,16 @@ class SetScreenTest {
         assertReport("ProductActivity", "Home", "ProductActivity")
     }
 
+    @Test
+    fun aNameTakenBackBeforeThereIsAnActivityIsNobodys() {
+        phone.startSdk()
+        CatchDev.setScreen("Home")
+        CatchDev.setScreen(null)
+        phone.open(MainActivity::class)
+
+        assertReport("MainActivity", "MainActivity")
+    }
+
     /** The SDK starts too late to hear that the activity was created. */
     @Test
     fun startInTheActivitysOnCreateAndThenTheName() {
@@ -332,6 +344,23 @@ class SetScreenTest {
         phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
 
         val report = phone.report(whileOpen = { CatchDev.setScreen("Receipt") })
+        assertEquals(Phone.Report("Cart", listOf("Cart")), report)
+
+        assertReport("Receipt", "Cart", "Receipt")
+    }
+
+    /** Where the user draws on the screenshot: an activity too, and the reporter's own. */
+    @Test
+    fun theScreenToDrawOnIsNotOneOfTheApps() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+
+        val report = phone.report(whileOpen = {
+            AnnotateBridge.input = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+            val drawing = Robolectric.buildActivity(AnnotateActivity::class.java).setup()
+            CatchDev.setScreen("Receipt") // the app moves on underneath
+            drawing.pause().stop().destroy()
+        })
         assertEquals(Phone.Report("Cart", listOf("Cart")), report)
 
         assertReport("Receipt", "Cart", "Receipt")
@@ -515,6 +544,21 @@ class SetScreenTest {
 
         dialog.dismiss()
         assertReport("Cart", "Cart")
+    }
+
+    /** The reporter asks for the activity it opens over, which another may be about to cover. */
+    @Test
+    fun eachActivityKeepsTheNameItWasGiven() {
+        val screens = Screens()
+        val cart = Robolectric.buildActivity(MainActivity::class.java).get()
+        val payment = Robolectric.buildActivity(PaymentActivity::class.java).get()
+        for ((activity, name) in listOf(cart to "Cart", payment to "Payment")) {
+            screens.onActivityCreated(activity, null)
+            screens.setName(name)
+        }
+
+        assertEquals("Cart", screens.nameOf(cart))
+        assertEquals("Payment", screens.nameOf(payment))
     }
 
     // MARK: - Any thread, and memory

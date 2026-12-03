@@ -9,7 +9,6 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -126,14 +125,19 @@ class WhatAReportCarriesTest {
     @Test
     fun aReportCarriesTheLastTwentyScreensVisited() {
         phone.open(MainActivity::class)
+        val before = System.currentTimeMillis()
         for (n in 1..25) CatchDev.setScreen("Screen $n")
+        val after = System.currentTimeMillis()
 
         val trail = send("after 25 screens").meta().getJSONArray("catchdev.breadcrumbs")
 
         assertEquals(20, trail.length())
         assertEquals("Screen 6", trail.getJSONObject(0).getString("screen"))
         assertEquals("Screen 25", trail.getJSONObject(19).getString("screen"))
-        assertNotNull("a time the backend can read", Timestamps.parse(trail.getJSONObject(0).getString("time")))
+        for (n in 0 until 20) {
+            val time = Timestamps.parse(trail.getJSONObject(n).getString("time"))
+            assertTrue("$time is not from $before to $after", time in before..after)
+        }
     }
 
     /**
