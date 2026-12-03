@@ -64,15 +64,18 @@ class Phone : ExternalResource() {
     /**
      * Open an activity over the one in front, if there is one. [inOnCreate] is the rest of its
      * `onCreate`, after `super.onCreate()`, and [aboveSuper] what comes before that. A
-     * [translucent] one lets the activity below show through, so Android doesn't stop that.
+     * [translucent] one lets the activity below show through, so Android doesn't stop that. When
+     * it is opened [inPlace], the one in front closes itself as it opens it.
      */
     fun <T : HostActivity> open(
         type: KClass<T>,
         translucent: Boolean = false,
+        inPlace: Boolean = false,
         aboveSuper: Activity.() -> Unit = {},
         inOnCreate: Activity.() -> Unit = {},
     ): T {
         val below = opened.lastOrNull()?.controller
+        if (inPlace) opened.removeLast().controller.get().finish()
         below?.pause()
         val controller = Robolectric.buildActivity(type.java)
         HostActivity.writeNextOnCreate(aboveSuper, inOnCreate)
@@ -80,7 +83,12 @@ class Phone : ExternalResource() {
         if (controller.get().isFinishing) return controller.destroy().get() // finished in onCreate: never shown
         opened.addLast(Opened(controller, translucent))
         controller.start().postCreate(null).resume().visible()
-        if (!translucent) below?.stop()?.saveInstanceState(Bundle())
+        if (inPlace) {
+            if (translucent) opened[opened.size - 2].controller.restart() // shows again, behind it
+            below?.stop()?.destroy()
+        } else if (!translucent) {
+            below?.stop()?.saveInstanceState(Bundle())
+        }
         return controller.get()
     }
 
@@ -101,15 +109,15 @@ class Phone : ExternalResource() {
 
     /** Bring an activity that is open below to the front. [beforeResume] is its `onNewIntent`. */
     fun switchTo(activity: Activity, beforeResume: () -> Unit = {}) {
-        val leaving = front
+        val leaving = opened.last()
         val coming = opened.single { it.controller.get() === activity }
         opened.remove(coming)
         opened.addLast(coming)
-        leaving.pause()
-        coming.controller.restart()
+        leaving.controller.pause()
+        if (!leaving.translucent) coming.controller.restart()
         beforeResume()
         coming.controller.resume()
-        leaving.stop().saveInstanceState(Bundle())
+        leaving.controller.stop().saveInstanceState(Bundle())
     }
 
     /** The Home button, then the app again. [meanwhile] runs while the app is in the background. */
@@ -132,18 +140,24 @@ class Phone : ExternalResource() {
     }
 
     /**
-     * Android ends the app's process while it is in the background. When the user returns, a new
-     * process makes the activity in front again, from the state it saved.
+     * Android needs the memory and closes the activity in front while the app is in the
+     * background. When the user returns, it makes the activity again, from the state it saved.
+     * [meanwhile] runs while there is none.
      */
-    fun loseTheProcessAndComeBack() {
+    fun loseTheActivityAndComeBack(meanwhile: () -> Unit) {
         val old = opened.removeLast().controller
         val state = Bundle()
-        old.pause().stop().saveInstanceState(state)
-        CatchDev.stopForTesting()
-        startSdk()
+        old.pause().stop().saveInstanceState(state).destroy()
+        meanwhile()
         val new = Robolectric.buildActivity(old.get().javaClass)
         opened.addLast(Opened(new, translucent = false))
         new.create(state).start().restoreInstanceState(state).postCreate(state).resume().visible()
+    }
+
+    /** The same with the app's whole process: a new one starts the SDK again. */
+    fun loseTheProcessAndComeBack() = loseTheActivityAndComeBack {
+        CatchDev.stopForTesting()
+        startSdk()
     }
 
     /**

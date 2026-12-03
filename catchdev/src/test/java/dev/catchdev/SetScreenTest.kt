@@ -33,6 +33,7 @@ class SetScreenTest {
     class MainActivity : HostActivity()
     class ProductActivity : HostActivity()
     class PaymentActivity : HostActivity()
+    class ThanksActivity : HostActivity()
     class SplashActivity : HostActivity()
 
     // MARK: - The name, and the trail
@@ -394,6 +395,32 @@ class SetScreenTest {
         assertReport("Product", "Home", "Product", "Offers", "Product")
     }
 
+    /** From under a translucent one, which never stopped it: it is only resumed. */
+    @Test
+    fun aScreenThatComesBackToTheFrontWithoutAStartIsTheOneInFront() {
+        phone.startSdk()
+        val main = phone.open(MainActivity::class) { CatchDev.setScreen("Home") }
+        phone.open(ProductActivity::class, translucent = true) { CatchDev.setScreen("Product") }
+        phone.switchTo(main)
+        CatchDev.setScreen("Offers")
+
+        assertReport("Offers", "Home", "Product", "Home", "Offers")
+    }
+
+    /** It shows again, behind a translucent one, because the one that covered it has closed. */
+    @Test
+    fun aScreenThatStartsBehindAnotherIsNotTheOneInFront() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        phone.open(PaymentActivity::class) { CatchDev.setScreen("Payment") }
+        phone.open(ThanksActivity::class, translucent = true, inPlace = true)
+        CatchDev.setScreen("Thank you")
+        assertReport("Thank you", "Cart", "Payment", "ThanksActivity", "Thank you")
+
+        phone.back()
+        assertReport("Cart", "Cart", "Payment", "ThanksActivity", "Thank you", "Cart")
+    }
+
     // MARK: - Two of one class, one again, and none
 
     @Test
@@ -466,6 +493,16 @@ class SetScreenTest {
         phone.loseTheProcessAndComeBack()
 
         assertReport("Cart", "Cart")
+    }
+
+    /** There is no activity then, and one that is made again after. The name is newer than the one in its state. */
+    @Test
+    fun aNameGivenWhileAndroidHasClosedTheActivityIsThereWhenItIsMadeAgain() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        phone.loseTheActivityAndComeBack(meanwhile = { CatchDev.setScreen("Receipt") })
+
+        assertReport("Receipt", "Cart", "Receipt")
     }
 
     /** A dialog or a bottom sheet is a window of the same activity. */
