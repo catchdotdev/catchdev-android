@@ -149,7 +149,7 @@ class ExampleAppTest {
                 onView(withText("Sign in")).perform(click())
                 onView(withText("Continue as Ana")).perform(click())
                 onView(withText("Favourites")).perform(scrollTo(), click())
-                val hers = sendReport(server, "A café I kept has closed")
+                val hers = sendReport(server, "A favourite of mine has closed")
                 assertEquals("Favourites", field(hers, "screenName"))
                 assertEquals("member-1042", field(hers, "userId"))
                 assertEquals("ana@example.test", field(hers, "email"))
