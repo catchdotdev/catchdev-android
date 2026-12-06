@@ -395,10 +395,11 @@ The library manifest declares two permissions, both merged into your app automat
 ./gradlew assembleDebug                  # build the library + example app
 ```
 
-`example/` is CafeFinder, a runnable sample app: cafés near you, and the ones you keep. It names
-each of its screens for the SDK, and its tests (`example/src/androidTest`) send reports from it.
-CI runs the unit and instrumented tests on every push, on Android 7.0, 11, 15 and 16 (API 24, 30, 35
-and 36).
+`example/` is CafeFinder, a runnable sample app: cafés near you, and the ones you keep. It starts
+the SDK in its `Application`. Its screens share one activity, so it names each of them with
+`CatchDev.setScreen`; Directions is an activity of its own and goes by its class name. Its tests
+(`example/src/androidTest`) send reports from it. CI runs the unit and instrumented tests on pull
+requests and on every push to main, on Android 7.0, 11, 15 and 16 (API 24, 30, 35 and 36).
 
 ### Running the example app
 

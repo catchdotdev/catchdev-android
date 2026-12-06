@@ -16,29 +16,20 @@ import dev.catchdev.CatchDev
  */
 class MainActivity : Activity() {
     /** Who is signed in. A visitor looks around without an account. */
-    private var member: String? = null
+    private val member: String? get() = Session.member(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Paste your App access key from the catch.dev dashboard (App → API Keys).
-        // For a local backend, pass an endpoint:
-        //   CatchDev.start(this, "ck_...", "http://10.0.2.2:4000")  // 10.0.2.2 = host from the emulator
-        //
-        // Both can also come with the launch, which is how the smoke test (src/androidTest) and
-        // a shell point this example at a backend without a rebuild:
+        // The SDK is started in CafeFinderApplication. A key and an endpoint can also come with
+        // the launch, which is how the tests (src/androidTest) and a shell point this example at
+        // a backend without a rebuild:
         //   adb shell am start -n dev.catchdev.example/.MainActivity \
         //     --es apiKey <key> --es endpoint http://10.0.2.2:4000
-        // That is this example's convenience. An app of yours passes its own key, in code, in
-        // its Application's onCreate.
-        val apiKey = intent?.getStringExtra(EXTRA_API_KEY) ?: "ck_replace_me"
-        CatchDev.start(this, apiKey, intent?.getStringExtra(EXTRA_ENDPOINT))
-        CatchDev.setEnvironment("development")
+        // Starting again switches to them. That is this example's convenience: an app of yours
+        // starts once, in its Application.
+        intent?.getStringExtra(EXTRA_API_KEY)?.let { CatchDev.start(this, it, intent.getStringExtra(EXTRA_ENDPOINT)) }
 
-        member = savedInstanceState?.getString(STATE_MEMBER)
-        // The SDK keeps who is signed in only while the app runs, so an app that opens signed in
-        // tells it again.
-        if (member != null) identify()
         showNearby()
 
         // Open the reporter straight away, for iterating on the modal itself without re-tapping
@@ -46,11 +37,6 @@ class MainActivity : Activity() {
         // "Launch Flags" field:  --ez openReporter true
         // (or from a shell: adb shell am start -n dev.catchdev.example/.MainActivity --ez openReporter true)
         openReporterOnResume = intent?.getBooleanExtra(EXTRA_OPEN_REPORTER, false) == true
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putString(STATE_MEMBER, member)
     }
 
     /** The first screen: the cafés near you. */
@@ -83,21 +69,15 @@ class MainActivity : Activity() {
         val page = page("SignIn", "Sign in to CafeFinder")
         page.addView(
             button("Continue as Ana") {
-                member = "Ana"
-                identify()
+                Session.signIn(this, "Ana")
                 showNearby()
             },
         )
         page.addView(button("Not now") { showNearby() })
     }
 
-    /** Who sends each report from now on: the app's own id for her, and her email. */
-    private fun identify() = CatchDev.setUser("member-1042", "ana@example.test")
-
     private fun signOut() {
-        member = null
-        // Forgets who she was, and deletes the reports of hers that still wait on the device.
-        CatchDev.reset()
+        Session.signOut(this)
         showNearby()
     }
 
@@ -116,7 +96,7 @@ class MainActivity : Activity() {
         val column = column()
         column.addView(bar)
         column.addView(text(title, isTitle = true))
-        setContentView(scrolling(column))
+        show(column)
         return column
     }
 
@@ -138,6 +118,5 @@ class MainActivity : Activity() {
         const val EXTRA_OPEN_REPORTER = "openReporter"
         const val EXTRA_API_KEY = "apiKey"
         const val EXTRA_ENDPOINT = "endpoint"
-        const val STATE_MEMBER = "member"
     }
 }
