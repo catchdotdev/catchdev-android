@@ -54,7 +54,7 @@ class ExampleAppTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     /**
-     * Tap the app's button, mark up the screenshot, type, Send: the reporter opens over the app,
+     * Tap the app's button, mark up the screenshot, type, Send: the reporter opens over CafeFinder,
      * uploads the screenshot it took of the app's screen, and the report says what the app's own
      * code set.
      */
@@ -63,7 +63,7 @@ class ExampleAppTest {
         val server = startServer()
         try {
             launchApp("test-key", server.url("/").toString()).use {
-                onView(withText("Send feedback manually")).perform(click())
+                onView(withText("Send feedback")).perform(click())
                 waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
                 // The app's screen is attached: only a screenshot has the pencil. The pencil opens
                 // the annotator, the library's other screen, and Done hands the image back.
@@ -100,7 +100,7 @@ class ExampleAppTest {
                 assertEquals("android", field(body, "platform"))
                 assertEquals("catchdev-android", field(body, "sdk"))
                 assertEquals("development", field(body, "environment"))
-                assertEquals("MainActivity", field(body, "screenName"))
+                assertEquals("Nearby", field(body, "screenName"))
                 assertEquals("1.0", field(body, "appVersion"))
                 val attachments = JSONArray(field(body, "attachments") ?: "[]")
                 assertEquals(1, attachments.length())
@@ -109,7 +109,7 @@ class ExampleAppTest {
                 assertTrue("it went through the annotator", attachments.getJSONObject(0).optBoolean("annotated"))
 
                 tag("catchdev.reporter.success.done").perform(click())
-                waitUntilShown(withText("Send feedback manually"), 10_000)
+                waitUntilShown(withText("Kiln Coffee"), 10_000)
             }
         } finally {
             server.shutdown()
@@ -117,32 +117,72 @@ class ExampleAppTest {
     }
 
     /**
-     * The example shows its cart in the same activity as its first screen, and says so to the SDK.
-     * The report is from the cart, and the user got there from the activity's own screen.
+     * CafeFinder shows a café in the same activity as the list of cafés, and says so to the SDK.
+     * The report is from the café, and the user got there from the list.
      */
     @Test
     fun aReportSentFromASecondScreenOfTheSameActivityHasTheNameTheAppGaveIt() {
         val server = startServer()
         try {
             launchApp("test-key", server.url("/").toString()).use {
-                onView(withText("Open the cart")).perform(click())
-                onView(withText("Send feedback manually")).perform(click())
-                waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
-                tag("catchdev.reporter.message").perform(scrollTo(), click(), typeText("The total is wrong"))
-                tag("catchdev.reporter.send").perform(click())
-                waitUntilShown(withText("Report sent"), 60_000)
-
-                val report = generateSequence { server.takeRequest(5, TimeUnit.SECONDS) }
-                    .first { it.path == "/api/v1/feedback/report" }
-                val body = report.body.readUtf8()
-                assertEquals("Cart", field(body, "screenName"))
-                val breadcrumbs = JSONObject(field(body, "meta")!!).getJSONArray("catchdev.breadcrumbs")
-                val trail = List(breadcrumbs.length()) { breadcrumbs.getJSONObject(it).getString("screen") }
+                onView(withText("Kiln Coffee")).perform(click())
+                val body = sendReport(server, "The menu is out of date")
+                assertEquals("Cafe", field(body, "screenName"))
                 // Before these come the screens of the tests that ran earlier in this process.
-                assertEquals("the whole trail: $trail", listOf("MainActivity", "Cart"), trail.takeLast(2))
+                assertEquals(listOf("Nearby", "Cafe"), trail(body).takeLast(2))
+                waitUntilShown(withText("Back to Nearby"), 10_000)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
 
-                tag("catchdev.reporter.success.done").perform(click())
-                waitUntilShown(withText("Close the cart"), 10_000)
+    /**
+     * Ana signs in, and her report says it is hers. She signs out, and the next report says nothing
+     * of her.
+     */
+    @Test
+    fun aReportSaysWhoSentItUntilTheySignOut() {
+        val server = startServer()
+        try {
+            launchApp("test-key", server.url("/").toString()).use {
+                onView(withText("Sign in")).perform(click())
+                onView(withText("Continue as Ana")).perform(click())
+                onView(withText("Favourites")).perform(scrollTo(), click())
+                val hers = sendReport(server, "A café I kept has closed")
+                assertEquals("Favourites", field(hers, "screenName"))
+                assertEquals("member-1042", field(hers, "userId"))
+                assertEquals("ana@example.test", field(hers, "email"))
+
+                waitUntilShown(withText("Sign out"), 10_000)
+                onView(withText("Sign out")).perform(click())
+                val nobodys = sendReport(server, "The list is long")
+                assertEquals("Nearby", field(nobodys, "screenName"))
+                assertNull(field(nobodys, "userId"))
+                assertNull(field(nobodys, "email"))
+                waitUntilShown(withText("Sign in"), 10_000)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    /** Directions are an activity of their own, which names its screen as it is created. */
+    @Test
+    fun aReportFromAnActivityOfItsOwnHasTheNameItGaveItself() {
+        val server = startServer()
+        try {
+            launchApp("test-key", server.url("/").toString()).use {
+                onView(withText("Kiln Coffee")).perform(click())
+                onView(withText("Directions")).perform(click())
+                waitUntilShown(withText("To Kiln Coffee"), 10_000)
+                val body = sendReport(server, "The way is wrong")
+                assertEquals("Directions", field(body, "screenName"))
+                assertEquals(listOf("Cafe", "Directions"), trail(body).takeLast(2))
+
+                waitUntilShown(withText("Back to Kiln Coffee"), 10_000)
+                onView(withText("Back to Kiln Coffee")).perform(click())
+                waitUntilShown(withText("Back to Nearby"), 10_000)
             }
         } finally {
             server.shutdown()
@@ -150,8 +190,8 @@ class ExampleAppTest {
     }
 
     // What the example itself sets, and not what the library's own e2e tests set: its
-    // environment, no user and no metadata.
-    // check: android <run>-example <sdk version> environment=development userId=- meta.e2eRun=- screenName=MainActivity appVersion=1.0 appBuild=1
+    // environment, the screen it named, no user and no metadata.
+    // check: android <run>-example <sdk version> environment=development userId=- meta.e2eRun=- screenName=Nearby appVersion=1.0 appBuild=1
     @Test
     fun aReportSentFromTheAppReachesARealBackend() {
         val args = InstrumentationRegistry.getArguments()
@@ -161,7 +201,7 @@ class ExampleAppTest {
         val run = (args.getString("catchE2eRun")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()) + "-example"
 
         launchApp(key, endpoint).use {
-            onView(withText("Send feedback manually")).perform(click())
+            onView(withText("Send feedback")).perform(click())
             waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
             tag("catchdev.reporter.attachment.edit.0").perform(scrollTo()).check(matches(isDisplayed()))
             tag("catchdev.reporter.message")
@@ -170,7 +210,7 @@ class ExampleAppTest {
             waitUntilShown(withText("Report sent"), 90_000)
 
             tag("catchdev.reporter.success.done").perform(click())
-            waitUntilShown(withText("Send feedback manually"), 10_000)
+            waitUntilShown(withText("Kiln Coffee"), 10_000)
         }
     }
 
@@ -212,6 +252,28 @@ class ExampleAppTest {
         }
         server.start()
         return server
+    }
+
+    /**
+     * Open the reporter from the screen that shows, type [message], Send, and close the reporter
+     * again. Returns the report as the server got it.
+     */
+    private fun sendReport(server: MockWebServer, message: String): String {
+        onView(withText("Send feedback")).perform(click())
+        waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
+        tag("catchdev.reporter.message").perform(scrollTo(), click(), typeText(message))
+        tag("catchdev.reporter.send").perform(click())
+        waitUntilShown(withText("Report sent"), 60_000)
+        tag("catchdev.reporter.success.done").perform(click())
+        val report = generateSequence { server.takeRequest(5, TimeUnit.SECONDS) }
+            .first { it.path == "/api/v1/feedback/report" }
+        return report.body.readUtf8()
+    }
+
+    /** The screens a report says the user was on, the one it was sent from last. */
+    private fun trail(body: String): List<String> {
+        val breadcrumbs = JSONObject(field(body, "meta")!!).getJSONArray("catchdev.breadcrumbs")
+        return List(breadcrumbs.length()) { breadcrumbs.getJSONObject(it).getString("screen") }
     }
 
     /** The app's launch, told which backend to use the way a shell would tell it. */

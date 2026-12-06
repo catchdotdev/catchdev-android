@@ -395,12 +395,15 @@ The library manifest declares two permissions, both merged into your app automat
 ./gradlew assembleDebug                  # build the library + example app
 ```
 
-See `example/` for a runnable sample app. CI runs the unit + instrumented tests on every push.
+`example/` is CafeFinder, a runnable sample app: cafés near you, and the ones you keep. It names
+each of its screens for the SDK, and its tests (`example/src/androidTest`) send reports from it.
+CI runs the unit and instrumented tests on every push, on Android 7.0, 11, 15 and 16 (API 24, 30, 35
+and 36).
 
 ### Running the example app
 
 Open this directory (the Gradle root) in Android Studio and run the auto-generated **example**
-configuration, then tap *Send feedback manually*. Or from a shell:
+configuration, then tap *Send feedback*. Or from a shell:
 
 ```bash
 ./gradlew :example:installDebug
