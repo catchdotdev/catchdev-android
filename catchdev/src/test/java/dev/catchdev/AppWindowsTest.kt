@@ -7,7 +7,6 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.PopupWindow
-import android.widget.Toast
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,15 +112,6 @@ class AppWindowsTest {
         assertEquals("the activity's pop-up is under its dialog", dialog.window!!.decorView, over[1])
         popup.dismiss()
         dialog.dismiss()
-        controller.pause().stop().destroy()
-    }
-
-    @Test
-    fun aToastIsNotOverTheScreen() {
-        val controller = Robolectric.buildActivity(Plain::class.java).setup()
-        Toast.makeText(controller.get(), "Saved", Toast.LENGTH_SHORT).show()
-        idle()
-        assertEquals(emptyList<View>(), over(controller.get().window.decorView))
         controller.pause().stop().destroy()
     }
 

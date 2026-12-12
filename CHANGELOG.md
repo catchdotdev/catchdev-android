@@ -14,7 +14,7 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
 
 ### Changed
 
-- **The screenshot holds everything the app has on screen.** Dialogs, bottom sheets, menus and
+- **The screenshot holds the app's dialogs and pop-ups.** Dialogs, bottom sheets, menus and
   other pop-ups are drawn over the activity, each where it is, over the dimming it asks for. Until
   now the screenshot was of the activity's window alone, so a report sent from a page shown as a
   dialog pictured the page under it. If your app shows something in a dialog that must not leave

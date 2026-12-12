@@ -75,7 +75,7 @@ internal object ScreenshotCapturer {
                     // the docs promise secure screens are skipped.
                     window == null || window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 -> null
                     // A dialog can be secure over a screen that isn't (a PIN, a card number).
-                    over.any { isSecure(it) } -> null
+                    decor != null && (over.any { isSecure(it) } || AppWindows.anySecureShowing(decor)) -> null
                     decor == null || decor.width <= 0 || decor.height <= 0 -> null
                     method == Method.PIXEL_COPY -> {
                         // The listener delivers it.

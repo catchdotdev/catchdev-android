@@ -50,7 +50,8 @@ internal object AppWindows {
      * activity's own window is (that happens after `onResume`), so it comes first in the list.
      *
      * - A dialog is an application window with the activity's token.
-     * - A menu or another pop-up is a sub-window: its token is the window it is anchored to.
+     * - A menu or another pop-up is a sub-window: its token is the activity's window, or the
+     *   dialog's, that it was opened in.
      *
      * So this is the activity's dialogs in the order they were added, each followed by its
      * pop-ups, after the activity's own pop-ups, which is how they are stacked on screen. A toast,
@@ -66,9 +67,11 @@ internal object AppWindows {
         val displayId = decor.display?.displayId
         val showing = all.filter { it !== decor && isShowing(it) && it.display?.displayId == displayId }
 
+        // A pop-up's parent is an activity's window or a dialog's, never another pop-up's: one
+        // opened from inside a pop-up carries the same parent, and comes after it here.
         fun popupsOf(parent: View): List<View> {
             val token = parent.windowToken ?: return emptyList()
-            return showing.filter { isPopup(it) && params(it)?.token === token }.flatMap { listOf(it) + popupsOf(it) }
+            return showing.filter { isPopup(it) && params(it)?.token === token }
         }
         val dialogs = showing.filter { isDialog(it) && params(it)?.token === activityToken }
         return popupsOf(decor) + dialogs.flatMap { listOf(it) + popupsOf(it) }
@@ -76,6 +79,19 @@ internal object AppWindows {
 
     /** `WindowManager.LayoutParams.TYPE_APPLICATION_MEDIA_OVERLAY`, which the SDK hides. */
     private const val TYPE_APPLICATION_MEDIA_OVERLAY = 1004
+
+    /**
+     * Whether any window of this app showing on [decor]'s display, drawn into the screenshot or
+     * not, is marked secure. Wider than [over] on purpose: a secure window is a reason for no
+     * screenshot whoever it belongs to.
+     */
+    fun anySecureShowing(decor: View): Boolean {
+        val displayId = decor.display?.displayId
+        return roots().orEmpty().any {
+            it.isAttachedToWindow && it.windowVisibility == View.VISIBLE && it.display?.displayId == displayId &&
+                (params(it)?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE != 0
+        }
+    }
 
     private fun params(root: View) = root.layoutParams as? WindowManager.LayoutParams
 
