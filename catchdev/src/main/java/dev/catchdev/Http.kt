@@ -37,6 +37,10 @@ internal class Http(
 ) {
     class Response(val status: Int, val body: String)
 
+    /** GET from the catch.dev API and return its 2xx answer. Nothing is sent but the headers. */
+    fun get(url: String, headers: Map<String, String>): Response =
+        exchange("GET", url, headers, 0, null, upload = false)
+
     /** POST a small body to the catch.dev API and return its 2xx answer. */
     fun post(url: String, headers: Map<String, String>, body: ByteArray): Response =
         exchange("POST", url, headers, body.size.toLong(), ByteArrayInputStream(body), upload = false)
@@ -62,7 +66,7 @@ internal class Http(
         url: String,
         headers: Map<String, String>,
         length: Long,
-        body: InputStream,
+        body: InputStream?,
         upload: Boolean,
     ): Response {
         if (!isAllowed(url)) throw CatchDevError.Transport(Refusal("not an https URL"))
@@ -75,7 +79,7 @@ internal class Http(
         val watchdog = Watchdog(connection, stallTimeoutMs)
         try {
             connection.requestMethod = method
-            connection.doOutput = true
+            connection.doOutput = body != null
             connection.instanceFollowRedirects = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = if (upload) uploadReadTimeoutMs else readTimeoutMs
@@ -84,13 +88,15 @@ internal class Http(
             if (upload) connection.setFixedLengthStreamingMode(length)
             for ((name, value) in headers) connection.setRequestProperty(name, value)
             connection.setRequestProperty(CATCHDEV_INTERNAL_HEADER, "1")
-            connection.outputStream.use { out ->
-                val buffer = ByteArray(CHUNK_BYTES)
-                while (true) {
-                    val read = body.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    watchdog.progressed()
+            if (body != null) {
+                connection.outputStream.use { out ->
+                    val buffer = ByteArray(CHUNK_BYTES)
+                    while (true) {
+                        val read = body.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        watchdog.progressed()
+                    }
                 }
             }
             watchdog.progressed()

@@ -42,6 +42,8 @@ public class JavaApiTest {
         CatchDev.setAutomaticBreadcrumbsEnabled(true);
         CatchDev.setNetworkCaptureEnabled(false);
         CatchDev.setShakeToReportEnabled(true);
+        CatchDev.setShakeHintEnabled(true);
+        CatchDev.setShakeHintIntervalDays(7);
         CatchDev.setOnFeedbackSentListener(null);
         CatchDev.setDebugLoggingEnabled(false);
     }
@@ -62,6 +64,8 @@ public class JavaApiTest {
         CatchDev.setAutomaticBreadcrumbsEnabled(false);
         CatchDev.setNetworkCaptureEnabled(true);
         CatchDev.setShakeToReportEnabled(false);
+        CatchDev.setShakeHintEnabled(true);
+        CatchDev.setShakeHintIntervalDays(30);
         CatchDev.setOnFeedbackSentListener((ok, id, error) -> { });
         CatchDev.setDebugLoggingEnabled(true);
 
@@ -71,6 +75,10 @@ public class JavaApiTest {
         assertFalse(CatchDev.isAutomaticBreadcrumbsEnabled());
         assertTrue(CatchDev.isNetworkCaptureEnabled());
         assertFalse(CatchDev.isShakeToReportEnabled());
+        assertTrue(CatchDev.isShakeHintEnabled());
+        assertEquals(30, CatchDev.getShakeHintIntervalDays());
+        CatchDev.setShakeHintIntervalDays(-3); // a negative interval is 0: every launch
+        assertEquals(0, CatchDev.getShakeHintIntervalDays());
         assertTrue(CatchDev.isDebugLoggingEnabled());
         assertEquals(4, CatchDev.DEFAULT_AREAS.size());
     }

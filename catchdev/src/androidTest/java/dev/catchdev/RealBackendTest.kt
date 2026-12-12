@@ -23,6 +23,7 @@ import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -90,6 +91,7 @@ class RealBackendTest {
     fun tearDown() {
         CatchDev.setOnFeedbackSentListener(null)
         CatchDev.isContactFieldEnabled = false
+        CatchDev.shakeHint.visibleMs = ShakeHint.VISIBLE_MS
     }
 
     // check: android <run>-default <sdk version> type=feedback severity=- area=- email=-
@@ -140,6 +142,64 @@ class RealBackendTest {
             assertTheKeyboardIsUp()
             tag("catchdev.reporter.send").perform(click())
             waitUntilShown(withText("Report sent"), 90_000)
+        }
+    }
+
+    /**
+     * The "Shake to Report" hint with the config the backend itself serves for this app
+     * (`GET /api/v1/feedback/config`), on a device that has none yet: the hint comes up over the
+     * host screen, a tap on it opens the reporter, and the report sent from there is like any
+     * other, with a screenshot of the screen that has no hint in it to hide.
+     *
+     * It expects the backend to have the hint on for an app nobody has changed the settings of.
+     */
+    // check: android <run>-hint <sdk version> type=feedback severity=- area=- email=-
+    @Test
+    fun theHintComesUpWithTheBackendsConfigAndATapOnItSendsAReport() {
+        assumeStep("")
+        val run = "$baseRun-hint"
+        // As on a first launch: no config on the device, and the hint never shown.
+        CatchDev.stopForTesting()
+        ShakeHintStore.file(context).delete()
+        CatchDev.shakeHint.visibleMs = 120_000 // long enough to tap it on a busy machine
+        startAfresh(key, run)
+
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            val deadline = SystemClock.uptimeMillis() + 60_000
+            var hint: View? = null
+            while (hint == null && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity { hint = it.window.decorView.findViewById(R.id.catchdev_shake_hint) }
+                if (hint == null) SystemClock.sleep(100)
+            }
+            val shown = checkNotNull(hint) {
+                "no hint came up: the backend did not answer GET /api/v1/feedback/config with shakeHint.enabled true"
+            }
+            assertEquals("the config was kept, with shakeHint.enabled", true, ShakeHintStore(ShakeHintStore.file(context)).read().config?.enabled)
+            // Slid in, so the tap lands on it.
+            waitUntil(15_000) { _ ->
+                var there = false
+                scenario.onActivity { there = shown.translationX == 0f && shown.isLaidOut }
+                assertTrue("the hint slid in", there)
+            }
+
+            onView(withId(R.id.catchdev_shake_hint)).perform(click())
+
+            waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
+            try {
+                tag("catchdev.reporter.attachment.0").failing(quiet = true)
+                    .check(matches(withEffectiveVisibility(Visibility.VISIBLE)))
+            } catch (error: Throwable) {
+                throw AssertionError("the reporter opened without a screenshot of the host screen: the capture failed", error)
+            }
+            tag("catchdev.reporter.message")
+                .perform(click(), typeText("SDK e2e $run: opened from the Shake to Report hint"))
+            tag("catchdev.reporter.send").perform(click())
+            waitUntilShown(withText("Report sent"), 90_000)
+
+            awaitOutcomes(1)
+            val (success, _, error) = heard.single()
+            assertTrue("the listener said the report was delivered", success)
+            assertNull(error)
         }
     }
 

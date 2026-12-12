@@ -31,7 +31,9 @@ class Phone : ExternalResource() {
 
     private class Opened(val controller: ActivityController<out HostActivity>, val translucent: Boolean)
 
-    private lateinit var server: MockWebServer
+    /** The backend the app's SDK sends to. It answers what a test queues, or what a test's dispatcher says. */
+    lateinit var server: MockWebServer
+        private set
 
     /** The activities of the app that are open, the one in front last. */
     private val opened = ArrayDeque<Opened>()
@@ -58,8 +60,8 @@ class Phone : ExternalResource() {
         runCatching { server.shutdown() }
     }
 
-    fun startSdk(from: Context = ApplicationProvider.getApplicationContext()) =
-        CatchDev.start(from, "ck_test_key", "http://127.0.0.1:${server.port}")
+    fun startSdk(from: Context = ApplicationProvider.getApplicationContext(), key: String = "ck_test_key") =
+        CatchDev.start(from, key, "http://127.0.0.1:${server.port}")
 
     /**
      * Open an activity over the one in front, if there is one. [inOnCreate] is the rest of its

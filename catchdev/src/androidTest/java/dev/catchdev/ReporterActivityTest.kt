@@ -77,6 +77,10 @@ class ReporterActivityTest {
         server = MockWebServer()
         server.start()
         val context = ApplicationProvider.getApplicationContext<Context>()
+        // The "Shake to Report" hint has tests of its own (ShakeHintOnDeviceTest). With it on, the
+        // SDK asks this server for the hint's config as a screen opens, and that request would take
+        // the answer a test here queues for its report.
+        CatchDev.isShakeHintEnabled = false
         CatchDev.start(context, "test-key", server.url("/").toString().trimEnd('/'))
         // Hermetic launches: a report left queued by an earlier test would otherwise flush into
         // this test's MockWebServer (the outbox is durable across the whole app process).
@@ -86,6 +90,7 @@ class ReporterActivityTest {
     @After
     fun tearDown() {
         runCatching { server.shutdown() } // one test shuts it down itself
+        CatchDev.isShakeHintEnabled = true
         CatchDev.isContactFieldEnabled = false // reset the global toggles between tests
         CatchDev.areas = CatchDev.DEFAULT_AREAS
         CatchDev.setOnFeedbackSentListener(null)

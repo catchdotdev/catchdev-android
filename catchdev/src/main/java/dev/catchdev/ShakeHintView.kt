@@ -1,0 +1,173 @@
+package dev.catchdev
+
+import android.animation.ObjectAnimator
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.os.Build
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The "Shake to Report" hint: a small capsule with a phone and three words, in the bottom end
+ * corner of the app's own window. Plain Views built in code, so it sits in any activity: a plain
+ * one, an AppCompat one, or one whose content is Compose.
+ *
+ * It is one button to a screen reader. It takes touches only on itself, never takes the focus, and
+ * needs no permission: it is a child of the activity's own root view.
+ *
+ * The capsule is [CAPSULE_HEIGHT_DP] high. The view is [TOUCH_HEIGHT_DP] high, so a finger has the
+ * 48 dp Android asks for, and draws nothing in the difference.
+ */
+@SuppressLint("ViewConstructor")
+internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Boolean) : LinearLayout(context) {
+    /** What it was drawn with. Read by the tests. */
+    val capsuleColor: Int = config.backgroundColor ?: if (dark) LIGHT else DARK
+    val contentColor: Int = config.textColor ?: if (dark) DARK else LIGHT
+    val cornerRadiusPx: Float = min(config.cornerRadiusDp, CAPSULE_HEIGHT_DP / 2f) * resources.displayMetrics.density
+
+    private val icon = ImageView(context)
+    private var wiggle: ObjectAnimator? = null
+
+    /** How far off its place it starts and ends: its own width and its margin, towards the end edge. */
+    private var offScreen = 0f
+
+    init {
+        val label = context.getString(R.string.catchdev_shake_hint)
+        id = R.id.catchdev_shake_hint
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(TOUCH_HEIGHT_DP)
+        val capsule = GradientDrawable().apply {
+            setColor(capsuleColor)
+            cornerRadius = cornerRadiusPx
+        }
+        val band = dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
+        background = InsetDrawable(capsule, 0, band, 0, band)
+        setPaddingRelative(dp(12), 0, dp(14), 0) // after the background, which sets a padding of its own
+        elevation = dp(4).toFloat() // the shadow follows the capsule: an inset drawable's outline is its content's
+        isClickable = true
+        isFocusable = true
+        contentDescription = label
+
+        icon.setImageResource(R.drawable.catchdev_ic_shake)
+        icon.imageTintList = ColorStateList.valueOf(contentColor)
+        icon.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(icon, LayoutParams(dp(18), dp(18)))
+
+        val text = TextView(context).apply {
+            this.text = label
+            setTextColor(contentColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            includeFontPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+
+    /**
+     * Put it in [activity]'s window and slide it in from the end edge. False, with nothing added,
+     * when the window isn't one it can be put in (none, or not laid out yet).
+     *
+     * It goes in the window's root view, which is the whole window whether or not the app draws
+     * edge to edge, and keeps clear of the system bars, the cutout and the keyboard by itself.
+     * With animations turned off on the device, Android ends each one as it starts: the hint
+     * simply appears.
+     */
+    fun attach(activity: Activity): Boolean {
+        val decor = activity.window?.decorView as? FrameLayout ?: return false
+        val insets = decor.rootWindowInsets ?: return false
+        val (left, right, bottom) = keepClearOf(insets)
+        val margin = dp(MARGIN_DP)
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END,
+        )
+        // The view is taller than the capsule it draws: the margin is the capsule's.
+        params.setMargins(left + margin, 0, right + margin, bottom + margin - dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2)
+        decor.addView(this, params)
+
+        measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        val rightToLeft = decor.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val distance = (measuredWidth + margin + if (rightToLeft) left else right).toFloat()
+        offScreen = if (rightToLeft) -distance else distance
+        translationX = offScreen
+        animate().translationX(0f).setDuration(SLIDE_MS).setInterpolator(DecelerateInterpolator()).start()
+        wiggle = ObjectAnimator.ofFloat(icon, View.ROTATION, 0f, -16f, 14f, -10f, 8f, 0f).apply {
+            startDelay = SLIDE_MS
+            duration = 700
+            start()
+        }
+        announceForAccessibility(contentDescription)
+        return true
+    }
+
+    /** Slide it back out; [then] runs once it is out, unless [detach] came first. */
+    fun slideOut(then: () -> Unit) {
+        animate().translationX(offScreen).setDuration(SLIDE_MS).withEndAction(then).start()
+    }
+
+    /** Take it out of the window at once, with no animation. */
+    fun detach() {
+        animate().cancel() // a cancelled animation doesn't run its end action
+        wiggle?.cancel()
+        wiggle = null
+        (parent as? ViewGroup)?.removeView(this)
+    }
+
+    /** Left, right and bottom of what covers the window's edges: system bars, cutout, keyboard. */
+    private fun keepClearOf(insets: WindowInsets): Triple<Int, Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val covered = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
+            )
+            return Triple(covered.left, covered.right, covered.bottom)
+        }
+        @Suppress("DEPRECATION")
+        var covered = Triple(insets.systemWindowInsetLeft, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            insets.displayCutout?.let { cutout ->
+                covered = Triple(
+                    max(covered.first, cutout.safeInsetLeft),
+                    max(covered.second, cutout.safeInsetRight),
+                    max(covered.third, cutout.safeInsetBottom),
+                )
+            }
+        }
+        return covered
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    companion object {
+        const val CAPSULE_HEIGHT_DP = 40
+        const val TOUCH_HEIGHT_DP = 48
+        const val MARGIN_DP = 16
+        const val SLIDE_MS = 250L
+
+        /** The hint's own colours, zinc 900 and zinc 50: dark on a light screen, light on a dark one. */
+        val DARK = 0xFF18181B.toInt()
+        val LIGHT = 0xFFFAFAFA.toInt()
+    }
+}

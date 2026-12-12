@@ -50,6 +50,9 @@ class NamedScreenTest {
     @Before
     fun setUp() {
         server = MockWebServer().apply { start() }
+        // Not what this is about, and the hint's request for its config would take the answer
+        // queued for a report (see ReporterActivityTest).
+        CatchDev.isShakeHintEnabled = false
         CatchDev.start(context, "test-key", server.url("/").toString())
         CatchDev.clearOutboxForTesting()
         CatchDev.reset() // the trail is the process's, and an earlier test may have left one
@@ -59,6 +62,7 @@ class NamedScreenTest {
     @After
     fun tearDown() {
         CatchDev.isScreenshotAttachmentEnabled = true
+        CatchDev.isShakeHintEnabled = true
         server.shutdown()
     }
 

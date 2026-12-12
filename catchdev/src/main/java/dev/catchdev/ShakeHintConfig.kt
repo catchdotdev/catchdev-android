@@ -1,0 +1,166 @@
+package dev.catchdev
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+/**
+ * How the "Shake to Report" hint looks, and whether it shows at all, as the app's Settings in the
+ * catch.dev dashboard say. Fetched from `GET <endpoint>/api/v1/feedback/config`:
+ *
+ * ```json
+ * { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
+ * ```
+ *
+ * A colour that is null is the SDK's own, which follows light and dark ([ShakeHintView]).
+ */
+internal data class ShakeHintConfig(
+    /** False when the customer turned the hint off in the dashboard: it is never shown. */
+    val enabled: Boolean,
+    /** In dp, 0 to 24. The view draws at most half its height. */
+    val cornerRadiusDp: Float = DEFAULT_CORNER_RADIUS_DP,
+    val backgroundColor: Int? = null,
+    val textColor: Int? = null,
+) {
+    /** The same shape the backend answers with, so one parser reads both. */
+    fun toJson(): JSONObject =
+        JSONObject().put(
+            ROOT,
+            JSONObject()
+                .put("enabled", enabled)
+                .put("cornerRadius", cornerRadiusDp.toDouble())
+                .put("backgroundColor", backgroundColor?.let(::hex) ?: JSONObject.NULL)
+                .put("textColor", textColor?.let(::hex) ?: JSONObject.NULL),
+        )
+
+    companion object {
+        const val PATH = "/api/v1/feedback/config"
+        const val DEFAULT_CORNER_RADIUS_DP = 14f
+        private const val MAX_CORNER_RADIUS_DP = 24f
+        private const val ROOT = "shakeHint"
+        private val HEX_COLOR = Regex("#[0-9A-Fa-f]{6}")
+
+        /**
+         * Ask the backend. Blocking: call from a background thread. Sends the access key in a
+         * header and nothing else: no body, no query. Throws what [Http] throws, and a
+         * [CatchDevError.Transport] when the answer is not a config.
+         */
+        fun fetch(http: Http, configuration: Configuration): ShakeHintConfig {
+            val answer = http.get(configuration.endpoint + PATH, mapOf("x-access-token" to configuration.apiKey))
+            return parse(answer.body) ?: throw CatchDevError.Transport(Refusal("the answer is not a config"))
+        }
+
+        /** The config in [body], or null when [body] is not the JSON a config comes as. */
+        fun parse(body: String): ShakeHintConfig? =
+            try {
+                fromJson(JSONObject(body))
+            } catch (error: Exception) {
+                null
+            }
+
+        /**
+         * Null without `shakeHint.enabled` as a boolean: guessing it could show a hint the
+         * customer turned off. Everything else has a default, and unknown fields are ignored.
+         */
+        fun fromJson(json: JSONObject): ShakeHintConfig? {
+            val hint = json.optJSONObject(ROOT) ?: return null
+            val enabled = hint.opt("enabled") as? Boolean ?: return null
+            val radius =
+                (hint.opt("cornerRadius") as? Number)?.toFloat()?.takeIf { it >= 0f && it <= MAX_CORNER_RADIUS_DP }
+            return ShakeHintConfig(
+                enabled = enabled,
+                cornerRadiusDp = radius ?: DEFAULT_CORNER_RADIUS_DP,
+                backgroundColor = color(hint.opt("backgroundColor")),
+                textColor = color(hint.opt("textColor")),
+            )
+        }
+
+        /**
+         * `#RRGGBB` as an opaque colour, and null for anything else. Read by hand:
+         * `Color.parseColor` also takes names (`red`), `#RGB` on some versions, and an alpha.
+         */
+        fun color(value: Any?): Int? {
+            val text = value as? String ?: return null
+            if (!HEX_COLOR.matches(text)) return null
+            return 0xFF000000.toInt() or text.substring(1).toInt(16)
+        }
+
+        private fun hex(color: Int): String = String.format(Locale.ROOT, "#%06X", color and 0xFFFFFF)
+    }
+}
+
+/**
+ * What the hint keeps on the device, in one small file beside the outbox
+ * (`<noBackupFilesDir>/catchdev/shake-hint.json`, which no backup copies off the device):
+ *
+ * - the last config fetched, with when, and with the endpoint and the hash of the access key it
+ *   was fetched for ([Destination], as the outbox keeps a report's): a start with another key or
+ *   endpoint never uses it;
+ * - when the hint was last shown, which is the device's and not a key's.
+ *
+ * [CatchDev.reset] leaves it alone: neither is the signed-in user's.
+ *
+ * Every read is of the file, so nothing in memory can disagree with it. Blocking: call from a
+ * background thread.
+ */
+internal class ShakeHintStore(private val file: File) {
+    class Saved(
+        val destination: Destination? = null,
+        val fetchedAt: Long = 0,
+        val config: ShakeHintConfig? = null,
+        val lastShownAt: Long? = null,
+    ) {
+        /** The config fetched for [destination], or null when there is none, or it is another's. */
+        fun configFor(destination: Destination): ShakeHintConfig? = config.takeIf { this.destination == destination }
+    }
+
+    fun read(): Saved = synchronized(LOCK) { toSaved(readJson()) }
+
+    fun saveConfig(destination: Destination, config: ShakeHintConfig, at: Long) =
+        synchronized(LOCK) {
+            val fetched = JSONObject(destination.toJson()).put("fetchedAt", at).put("config", config.toJson())
+            write(readJson().put("fetched", fetched))
+        }
+
+    fun saveShown(at: Long) = synchronized(LOCK) { write(readJson().put("lastShownAt", at)) }
+
+    private fun toSaved(json: JSONObject): Saved {
+        val fetched = json.optJSONObject("fetched")
+        val destination = fetched?.let(Destination::fromJson)
+        val config = fetched?.optJSONObject("config")?.let(ShakeHintConfig::fromJson)
+        return Saved(
+            destination = destination.takeIf { config != null },
+            fetchedAt = fetched?.optLong("fetchedAt") ?: 0,
+            config = config.takeIf { destination != null },
+            lastShownAt = (json.opt("lastShownAt") as? Number)?.toLong(),
+        )
+    }
+
+    /** A file that is missing or can't be read is an empty one. */
+    private fun readJson(): JSONObject =
+        try {
+            if (file.isFile) JSONObject(file.readText()) else JSONObject()
+        } catch (error: Exception) {
+            JSONObject()
+        }
+
+    /** Whole or not at all: written beside the file, then moved over it. */
+    private fun write(json: JSONObject) {
+        try {
+            file.parentFile?.mkdirs()
+            val temporary = File(file.path + ".tmp")
+            temporary.writeText(json.toString())
+            if (!temporary.renameTo(file)) temporary.delete()
+        } catch (error: Exception) {
+            CatchDev.log("the shake hint's file could not be written (${error.javaClass.simpleName})")
+        }
+    }
+
+    companion object {
+        /** One lock for every instance: they are all of the same file. */
+        private val LOCK = Any()
+
+        fun file(context: Context): File = File(context.noBackupFilesDir, "catchdev/shake-hint.json")
+    }
+}

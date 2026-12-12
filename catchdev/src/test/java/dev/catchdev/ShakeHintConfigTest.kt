@@ -1,0 +1,288 @@
+package dev.catchdev
+
+import androidx.test.core.app.ApplicationProvider
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * The hint's config: how the backend's answer is read, how it is asked for, what is kept of it on
+ * the device, and the two decisions made from what is kept (fetch again? show again?).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class ShakeHintConfigTest {
+    private lateinit var server: MockWebServer
+    private lateinit var file: File
+
+    @Before
+    fun setUp() {
+        server = MockWebServer().apply { start() }
+        file = ShakeHintStore.file(ApplicationProvider.getApplicationContext())
+        file.delete()
+    }
+
+    @After
+    fun tearDown() {
+        runCatching { server.shutdown() }
+    }
+
+    private fun hint(fields: String) = ShakeHintConfig.parse("""{"shakeHint":{$fields}}""")
+
+    // MARK: - Reading the answer
+
+    @Test
+    fun theAnswerIsReadWithItsColoursAndItsRadius() {
+        val config = ShakeHintConfig.parse(
+            """{ "shakeHint": { "enabled": true, "cornerRadius": 8, "backgroundColor": "#18181B", "textColor": "#fafafa" } }""",
+        )
+        assertEquals(ShakeHintConfig(true, 8f, 0xFF18181B.toInt(), 0xFFFAFAFA.toInt()), config)
+    }
+
+    @Test
+    fun whatTheAnswerLeavesOutIsTheDefault() {
+        assertEquals(ShakeHintConfig(enabled = true, cornerRadiusDp = 14f, backgroundColor = null, textColor = null), hint(""""enabled":true"""))
+        assertEquals(
+            ShakeHintConfig(enabled = true),
+            hint(""""enabled":true,"cornerRadius":null,"backgroundColor":null,"textColor":null"""),
+        )
+    }
+
+    @Test
+    fun turnedOffInTheDashboardIsRead() {
+        assertEquals(false, hint(""""enabled":false,"backgroundColor":"#000000"""")?.enabled)
+    }
+
+    @Test
+    fun aColourThatIsNotSixHexDigitsIsTheDefaultAndTheOtherColourStays() {
+        // `Color.parseColor` would take the first three of these.
+        for (bad in listOf("\"red\"", "\"#80FF0000\"", "\"#F00\"", "\"18181B\"", "\"#GGGGGG\"", "\"#18181B \"", "\"\"", "1579035", "{}", "true")) {
+            val config = hint(""""enabled":true,"backgroundColor":$bad,"textColor":"#FAFAFA"""")
+            assertNull("backgroundColor $bad", config!!.backgroundColor)
+            assertEquals("textColor beside backgroundColor $bad", 0xFFFAFAFA.toInt(), config.textColor)
+            assertNull("textColor $bad", hint(""""enabled":true,"textColor":$bad""")!!.textColor)
+        }
+    }
+
+    @Test
+    fun aRadiusOutsideZeroToTwentyFourOrNotANumberIsTheDefault() {
+        for (bad in listOf("-1", "24.5", "1000", "\"8\"", "true", "{}")) {
+            assertEquals("cornerRadius $bad", 14f, hint(""""enabled":true,"cornerRadius":$bad""")!!.cornerRadiusDp)
+        }
+        for ((good, read) in listOf("0" to 0f, "24" to 24f, "7.5" to 7.5f)) {
+            assertEquals("cornerRadius $good", read, hint(""""enabled":true,"cornerRadius":$good""")!!.cornerRadiusDp)
+        }
+    }
+
+    @Test
+    fun fieldsTheSdkDoesNotKnowAreIgnored() {
+        val config = ShakeHintConfig.parse(
+            """{"shakeHint":{"enabled":true,"cornerRadius":8,"icon":"bell","position":{"x":1}},"reporter":{"title":"Hi"},"version":3}""",
+        )
+        assertEquals(ShakeHintConfig(enabled = true, cornerRadiusDp = 8f), config)
+    }
+
+    @Test
+    fun anAnswerThatIsNotAConfigIsNoConfig() {
+        val notConfigs = listOf(
+            "",
+            "<html>Sign in to the hotel's Wi-Fi</html>",
+            "[]",
+            "null",
+            "{}",
+            """{"shakeHint":null}""",
+            """{"shakeHint":"on"}""",
+            """{"shakeHint":{}}""",
+            // Whether it is on is never guessed.
+            """{"shakeHint":{"cornerRadius":8}}""",
+            """{"shakeHint":{"enabled":"true"}}""",
+            """{"shakeHint":{"enabled":1}}""",
+            """{"enabled":true}""",
+        )
+        for (body in notConfigs) assertNull(body, ShakeHintConfig.parse(body))
+    }
+
+    // MARK: - Asking for it
+
+    @Test
+    fun itIsAskedForWithAGetThatCarriesTheKeyAndNothingElse() {
+        server.enqueue(MockResponse().setBody("""{"shakeHint":{"enabled":true}}"""))
+
+        val config = ShakeHintConfig.fetch(Http(), Configuration("ck_test_key", "http://127.0.0.1:${server.port}"))
+
+        assertEquals(ShakeHintConfig(enabled = true), config)
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET", request.method)
+        assertEquals("/api/v1/feedback/config", request.path) // the path whole: no query
+        assertEquals("ck_test_key", request.getHeader("x-access-token"))
+        assertEquals("no body", 0, request.bodySize)
+        // The key, the mark every request of the SDK's carries, and what the platform adds by itself.
+        val platform = setOf("host", "connection", "user-agent", "accept", "accept-encoding")
+        assertEquals(
+            setOf("x-access-token", "x-catchdev-internal"),
+            request.headers.names().map { it.lowercase() }.toSet() - platform,
+        )
+    }
+
+    @Test
+    fun itIsNotAskedForOverPlainHttpFromAnotherMachine() {
+        try {
+            ShakeHintConfig.fetch(Http(), Configuration("ck_test_key", "http://config.example.com"))
+            fail("the request was made")
+        } catch (error: CatchDevError.Transport) {
+            assertTrue(error.error is Refusal) // refused by the SDK, before any connection
+        }
+    }
+
+    @Test
+    fun anAnswerThatIsARefusalARedirectOrNotAConfigIsAFailure() {
+        val elsewhere = MockWebServer().apply { start() }
+        try {
+            val answers = listOf(
+                MockResponse().setResponseCode(401),
+                MockResponse().setResponseCode(404),
+                MockResponse().setResponseCode(429),
+                MockResponse().setResponseCode(500),
+                MockResponse().setResponseCode(302).setHeader("Location", elsewhere.url("/api/v1/feedback/config")),
+                MockResponse().setBody("<html>Sign in to the hotel's Wi-Fi</html>"),
+            )
+            for (answer in answers) {
+                server.enqueue(answer)
+                try {
+                    ShakeHintConfig.fetch(Http(), Configuration("ck_test_key", "http://127.0.0.1:${server.port}"))
+                    fail("an answer of ${answer.status} with ${answer.getBody()?.size} bytes gave a config")
+                } catch (expected: CatchDevError) {
+                    // a failed fetch
+                }
+            }
+            assertEquals("one request each: a failure is not tried again", answers.size, server.requestCount)
+            assertEquals("the key was not taken to where a redirect points", 0, elsewhere.requestCount)
+        } finally {
+            elsewhere.shutdown()
+        }
+    }
+
+    // MARK: - What is kept on the device
+
+    private val here = Configuration("ck_one", "https://api.catch.dev").destination
+
+    @Test
+    fun aConfigIsKeptWithWhenItWasFetchedAndComesBackTheSame() {
+        val config = ShakeHintConfig(true, 9.5f, 0xFF18181B.toInt(), null)
+        ShakeHintStore(file).saveConfig(here, config, at = 1_000)
+
+        val saved = ShakeHintStore(file).read()
+        assertEquals(config, saved.configFor(here))
+        assertEquals(1_000, saved.fetchedAt)
+        assertNull("never shown", saved.lastShownAt)
+        assertFalse("the access key is not in the file", file.readText().contains("ck_one"))
+    }
+
+    @Test
+    fun aConfigIsOnlyForTheKeyAndTheEndpointItWasFetchedWith() {
+        ShakeHintStore(file).saveConfig(here, ShakeHintConfig(true), at = 1_000)
+
+        val saved = ShakeHintStore(file).read()
+        assertNull("another key", saved.configFor(Configuration("ck_two", "https://api.catch.dev").destination))
+        assertNull("another endpoint", saved.configFor(Configuration("ck_one", "https://staging.example.com").destination))
+        // The same place, spelled differently, is the same place: as for a queued report.
+        assertEquals(ShakeHintConfig(true), saved.configFor(Configuration("ck_one", "HTTPS://API.catch.dev/").destination))
+    }
+
+    @Test
+    fun whenItWasShownAndTheConfigAreKeptApart() {
+        val store = ShakeHintStore(file)
+        store.saveShown(5_000)
+        store.saveConfig(here, ShakeHintConfig(true), at = 6_000)
+        assertEquals(5_000L, store.read().lastShownAt)
+
+        store.saveShown(7_000)
+        assertEquals(7_000L, store.read().lastShownAt)
+        assertEquals(ShakeHintConfig(true), store.read().configFor(here))
+
+        // Another key's config takes the first one's place. When the hint was shown is the device's.
+        val there = Configuration("ck_two", "https://api.catch.dev").destination
+        store.saveConfig(there, ShakeHintConfig(false), at = 8_000)
+        assertNull(store.read().configFor(here))
+        assertEquals(ShakeHintConfig(false), store.read().configFor(there))
+        assertEquals(7_000L, store.read().lastShownAt)
+    }
+
+    @Test
+    fun aFileThatIsMissingOrDamagedIsAnEmptyOne() {
+        assertNull(ShakeHintStore(file).read().config)
+        for (damaged in listOf("", "{", "[1]", """{"fetched":7,"lastShownAt":"soon"}""", """{"fetched":{"endpoint":"https://api.catch.dev","keyHash":"x","config":{"shakeHint":{}}}}""")) {
+            file.parentFile!!.mkdirs()
+            file.writeText(damaged)
+            val saved = ShakeHintStore(file).read()
+            assertNull(damaged, saved.config)
+            assertNull(damaged, saved.destination)
+            assertNull(damaged, saved.lastShownAt)
+        }
+        // And it can be written again.
+        ShakeHintStore(file).saveShown(1)
+        assertEquals(1L, ShakeHintStore(file).read().lastShownAt)
+    }
+
+    // MARK: - Fetch again?
+
+    private val hour = 60 * 60 * 1_000L
+    private val day = 24 * hour
+
+    @Test
+    fun aConfigIsFetchedAgainOnceItIsADayOld() {
+        val now = 1_800_000_000_000
+        fun fetched(ago: Long) = ShakeHintStore.Saved(here, now - ago, ShakeHintConfig(true))
+
+        assertTrue("none yet", ShakeHint.isStale(ShakeHintStore.Saved(), here, now))
+        assertFalse("just fetched", ShakeHint.isStale(fetched(0), here, now))
+        assertFalse("23 hours old", ShakeHint.isStale(fetched(23 * hour), here, now))
+        assertTrue("24 hours old", ShakeHint.isStale(fetched(day), here, now))
+        assertTrue("a week old", ShakeHint.isStale(fetched(7 * day), here, now))
+        assertTrue("fetched tomorrow: the clock was set back", ShakeHint.isStale(fetched(-day), here, now))
+        val there = Configuration("ck_two", "https://api.catch.dev").destination
+        assertTrue("another key's, just fetched", ShakeHint.isStale(fetched(0), there, now))
+    }
+
+    // MARK: - Show again?
+
+    @Test
+    fun theHintIsDueOnceTheIntervalHasPassed() {
+        val now = 1_800_000_000_000
+        fun due(shownAgo: Long?, days: Int, thisProcess: Boolean = false) =
+            ShakeHint.isDue(shownAgo?.let { now - it }, now, days, thisProcess)
+
+        assertTrue("never shown", due(null, 7))
+        assertFalse("shown 6 days ago", due(6 * day, 7))
+        assertFalse("shown a second short of 7 days ago", due(7 * day - 1_000, 7))
+        assertTrue("shown 7 days ago", due(7 * day, 7))
+        assertTrue("shown 8 days ago", due(8 * day, 7))
+        assertFalse("shown 8 days ago, every 30", due(8 * day, 30))
+        // In this process too: the time is what counts.
+        assertFalse("shown a minute ago in this process", due(60_000, 7, thisProcess = true))
+        assertTrue("shown tomorrow: the clock was set back", due(-day, 7))
+    }
+
+    @Test
+    fun anIntervalOfZeroOrLessIsOncePerProcess() {
+        val now = 1_800_000_000_000
+        for (days in listOf(0, -1, Int.MIN_VALUE)) {
+            assertTrue("$days: shown a second ago by another process", ShakeHint.isDue(now - 1_000, now, days, shownThisProcess = false))
+            assertTrue("$days: never shown", ShakeHint.isDue(null, now, days, shownThisProcess = false))
+            assertFalse("$days: shown by this process", ShakeHint.isDue(now - 1_000, now, days, shownThisProcess = true))
+            assertFalse("$days: shown by this process, days ago", ShakeHint.isDue(now - 9 * day, now, days, shownThisProcess = true))
+        }
+    }
+}

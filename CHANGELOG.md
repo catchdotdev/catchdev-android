@@ -4,6 +4,28 @@ What each version of the SDK changed for an app that updates to it, newest first
 a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
 did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
 
+## Unreleased
+
+### Added
+
+- **A "Shake to Report" hint.** A small capsule slides into the bottom corner of the screen about
+  a second after the app comes to the front, stays about four seconds, and opens the reporter when
+  tapped. It is on by default, and shows at most once in seven days.
+  - `CatchDev.isShakeHintEnabled = false` turns it off. `CatchDev.shakeHintIntervalDays` sets how
+    often it may show; `0` is every launch.
+  - Its colours and corner radius, and a switch for every install at once, are in the catch.dev
+    dashboard under the app's Settings.
+  - It shows only while `isShakeToReportEnabled` is on, never in a report's screenshot, and not
+    before its settings have been fetched.
+
+### Changed
+
+- **The SDK makes one request that is not a report.** While the hint is on, it reads the hint's
+  settings from `GET <endpoint>/api/v1/feedback/config` when the app comes to the foreground, at
+  most once a day. The request carries the access key and nothing about the user or the device.
+  If your privacy notes say the SDK contacts catch.dev only when a user sends a report, add this,
+  or turn the hint off.
+
 ## 0.2.4 (2026-12-12)
 
 ### Added

@@ -15,6 +15,7 @@ import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
 import androidx.test.espresso.matcher.ViewMatchers.withTagValue
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -37,6 +38,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -90,14 +92,14 @@ class ExampleAppTest {
                 waitUntilShown(withText("Report sent"), 60_000)
                 onView(withText("fb_example")).check(matches(isDisplayed()))
 
-                val mint = server.takeRequest(5, TimeUnit.SECONDS)!!
+                val mint = nextOfTheReport(server)
                 assertEquals("/api/v1/feedback/upload-url", mint.path)
                 assertEquals("test-key", mint.getHeader("x-access-token"))
                 val asked = JSONObject(mint.body.readUtf8())
                 assertEquals("screenshot", asked.getString("kind"))
                 assertEquals("image/jpeg", asked.getString("contentType"))
 
-                val upload = server.takeRequest(5, TimeUnit.SECONDS)!!
+                val upload = nextOfTheReport(server)
                 assertEquals("PUT", upload.method)
                 assertEquals("/upload/shot", upload.path)
                 assertEquals("image/jpeg", upload.getHeader("Content-Type"))
@@ -105,7 +107,7 @@ class ExampleAppTest {
                 assertEquals(asked.getLong("size"), upload.bodySize)
                 assertTrue("a screenshot of a real screen, not an empty image", upload.bodySize > 1_000)
 
-                val report = server.takeRequest(5, TimeUnit.SECONDS)!!
+                val report = nextOfTheReport(server)
                 assertEquals("/api/v1/feedback/report", report.path)
                 assertEquals("test-key", report.getHeader("x-access-token"))
                 val body = report.body.readUtf8()
@@ -207,6 +209,57 @@ class ExampleAppTest {
         }
     }
 
+    /**
+     * CafeFinder says nothing about the "Shake to Report" hint, so it has it as it comes: on a
+     * first launch the SDK asks the backend how the hint looks, and shows it. A tap on it opens the
+     * reporter, as a shake would.
+     *
+     * The hint stays four seconds. On a machine too busy to tap it in that time, the app is
+     * launched afresh, as on a device that has never shown the hint, and the tap is tried again.
+     */
+    @Test
+    fun onAFirstLaunchTheHintComesUpAndATapOnItOpensTheReporter() {
+        val server = startServer()
+        try {
+            var opened = false
+            for (launch in 1..4) {
+                if (opened) break
+                // What the SDK keeps about the hint: without it, this is a first launch.
+                File(context.noBackupFilesDir, "catchdev/shake-hint.json").delete()
+                launchApp("test-key", server.url("/").toString()).use {
+                    val hint = withContentDescription("Shake to Report")
+                    if (!shownWithin(hint, 20_000)) return@use
+                    val deadline = SystemClock.uptimeMillis() + 5_000
+                    while (!opened && SystemClock.uptimeMillis() < deadline) {
+                        try {
+                            onView(hint).withFailureHandler(FailureHandler { error, _ -> throw error }).perform(click())
+                        } catch (error: Throwable) {
+                            // Still sliding in, or the reporter is opening over it: the look below tells.
+                        }
+                        opened = shownWithin(tagged("catchdev.reporter.message"), 2_000)
+                    }
+                    if (opened) {
+                        // The screen the hint was on is attached: only a screenshot has the pencil.
+                        tag("catchdev.reporter.attachment.edit.0").perform(scrollTo()).check(matches(isDisplayed()))
+                        tag("catchdev.reporter.cancel").perform(click())
+                        waitUntilShown(withText("Kiln Coffee"), 10_000)
+                    }
+                }
+            }
+            assertTrue("the hint came up and a tap on it opened the reporter", opened)
+
+            val asked = generateSequence { server.takeRequest(1, TimeUnit.SECONDS) }.filter { it.path == CONFIG }.toList()
+            assertTrue("the SDK asked for the hint's config", asked.isNotEmpty())
+            for (request in asked) {
+                assertEquals("GET", request.method)
+                assertEquals("test-key", request.getHeader("x-access-token"))
+                assertEquals(0, request.bodySize)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
     // What the example itself sets, and not what the library's own e2e tests set: its
     // environment, no user and no metadata. It is sent from Directions, which names no screen, so
     // the backend has the activity's class.
@@ -258,7 +311,10 @@ class ExampleAppTest {
 
     // MARK: - Helpers
 
-    /** A backend on the device that takes a report and the screenshot that goes with it. */
+    /**
+     * A backend on the device that takes a report and the screenshot that goes with it, and says
+     * how the "Shake to Report" hint looks: as it comes, and on.
+     */
     private fun startServer(): MockWebServer {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -268,12 +324,21 @@ class ExampleAppTest {
                         MockResponse().setBody("{\"uploadUrl\":\"${server.url("/upload/shot")}\",\"key\":\"feedback/uploads/shot.jpg\"}")
                     "/upload/shot" -> MockResponse()
                     "/api/v1/feedback/report" -> MockResponse().setBody("{\"id\":\"fb_example\",\"attachments\":1}")
+                    CONFIG -> MockResponse().setBody("{\"shakeHint\":{\"enabled\":true}}")
                     else -> MockResponse().setResponseCode(404)
                 }
         }
         server.start()
         return server
     }
+
+    /**
+     * The next request the server got that is part of sending a report. The SDK also asks for the
+     * hint's config when the app comes to the front, whenever that request happens to arrive: it
+     * has a test of its own.
+     */
+    private fun nextOfTheReport(server: MockWebServer): RecordedRequest =
+        generateSequence { server.takeRequest(5, TimeUnit.SECONDS) }.first { it.path != CONFIG }
 
     /**
      * Open the reporter from the screen that shows, type [message], Send, and close the reporter
@@ -330,6 +395,11 @@ class ExampleAppTest {
     }
 
     private fun tagged(value: String): Matcher<View> = withTagValue(equalTo(value as Any))
+
+    private companion object {
+        /** Where the SDK asks how the hint looks. */
+        const val CONFIG = "/api/v1/feedback/config"
+    }
 
     private fun tag(value: String) = onView(tagged(value))
 

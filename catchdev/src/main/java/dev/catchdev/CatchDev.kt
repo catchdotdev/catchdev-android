@@ -95,6 +95,8 @@ object CatchDev {
     private val screens = Screens()
 
     private var shakeEnabled = true
+    private var shakeHintEnabled = true
+    private var shakeHintInterval = 7
     private var contactFieldEnabled = false
 
     /** The built-in area list used when the host doesn't set its own. */
@@ -116,6 +118,12 @@ object CatchDev {
     private var sensorManager: SensorManager? = null
     private var shakeDetector: ShakeDetector? = null
     private var currentActivity: WeakReference<Activity>? = null
+
+    /**
+     * The "Shake to Report" hint. Has a lock of its own, which is never held while it asks for
+     * [hintConditions], so [lock] and it are never taken one inside the other.
+     */
+    internal val shakeHint = ShakeHint(::hintConditions, ::presentReporter)
 
     @Volatile
     private var pendingScreenshot: Bitmap? = null
@@ -183,6 +191,11 @@ object CatchDev {
             Log.w(TAG, "start(): could not obtain an Application from the context; shake-to-report and presentReporter() are disabled.")
         }
         watchConnectivity(appCtx)
+        shakeHint.started(appCtx)
+        // The hint's config, when the app is on screen now. When it is not (a start in
+        // Application.onCreate, or in a process started for a receiver), the request waits for
+        // the app to come to the foreground: no hint can show before that.
+        if (synchronized(lock) { startedActivities } > 0) shakeHint.refresh()
         // Adopt an outbox an older SDK left in filesDir (which Auto Backup copies off-device)
         // before draining. On the outbox executor: it is disk IO, and being single-threaded it
         // also guarantees the move completes before the flush that follows reads the directory.
@@ -285,7 +298,38 @@ object CatchDev {
         set(value) {
             synchronized(lock) { shakeEnabled = value }
             shakeDetector?.isEnabled = value
+            hintSwitched(value)
         }
+
+    /**
+     * Whether the SDK shows the "Shake to Report" hint: a small capsule that slides into the
+     * bottom corner of the screen about a second after the app comes to the front, stays about
+     * four seconds, and opens the reporter when tapped. Defaults to `true`.
+     *
+     * The hint tells people the app can be shaken, so it shows only while
+     * [isShakeToReportEnabled] is on. How it looks, and a switch for it, are in the app's
+     * Settings in the catch.dev dashboard: the SDK fetches them once a day, and shows no hint
+     * before it has them. How often it shows is [shakeHintIntervalDays].
+     *
+     * Set it to `false` and nothing is shown, and nothing is fetched.
+     */
+    @JvmStatic
+    var isShakeHintEnabled: Boolean
+        get() = synchronized(lock) { shakeHintEnabled }
+        set(value) {
+            synchronized(lock) { shakeHintEnabled = value }
+            hintSwitched(value)
+        }
+
+    /**
+     * The hint is shown at most once in this many days. Defaults to `7`. `0` is every launch of
+     * the app: once per process, and not again when the app comes back to the front in the same
+     * process. A negative value is `0`.
+     */
+    @JvmStatic
+    var shakeHintIntervalDays: Int
+        get() = synchronized(lock) { shakeHintInterval }
+        set(value) = synchronized(lock) { shakeHintInterval = value.coerceAtLeast(0) }
 
     /**
      * Whether the reporter shows the **Contact email** field. Defaults to `false` — most apps
@@ -437,30 +481,37 @@ object CatchDev {
                 return@post
             }
             pendingScreenName = screens.nameOf(activity)
-            val launch = {
-                try {
-                    val dark = ReporterColors.darkFor(activity, synchronized(lock) { appearance })
-                    activity.startActivity(
-                        Intent(activity, ReporterActivity::class.java).putExtra(ReporterColors.EXTRA_DARK, dark),
-                    )
-                } catch (e: Exception) {
-                    pendingScreenshot = null
-                    pendingScreenshotFailed = false
-                    synchronized(lock) { presenting = false }
-                    Log.w(TAG, "presentReporter(): failed to launch reporter: ${e.message}")
-                }
-            }
-            if (synchronized(lock) { screenshotAttachmentEnabled }) {
-                ScreenshotCapturer.capture(activity) { bitmap ->
-                    pendingScreenshot = bitmap
-                    pendingScreenshotFailed = bitmap == null
-                    launch()
-                }
-            } else {
+            // The hint is in the window the screenshot is of: it goes first, and the capture
+            // waits until the window has been drawn without it.
+            shakeHint.whenGone { captureAndLaunch(activity) }
+        }
+    }
+
+    /** Main thread: take the screenshot of [activity]'s screen, if screenshots are on, and open the reporter over it. */
+    private fun captureAndLaunch(activity: Activity) {
+        val launch = {
+            try {
+                val dark = ReporterColors.darkFor(activity, synchronized(lock) { appearance })
+                activity.startActivity(
+                    Intent(activity, ReporterActivity::class.java).putExtra(ReporterColors.EXTRA_DARK, dark),
+                )
+            } catch (e: Exception) {
                 pendingScreenshot = null
                 pendingScreenshotFailed = false
+                synchronized(lock) { presenting = false }
+                Log.w(TAG, "presentReporter(): failed to launch reporter: ${e.message}")
+            }
+        }
+        if (synchronized(lock) { screenshotAttachmentEnabled }) {
+            ScreenshotCapturer.capture(activity) { bitmap ->
+                pendingScreenshot = bitmap
+                pendingScreenshotFailed = bitmap == null
                 launch()
             }
+        } else {
+            pendingScreenshot = null
+            pendingScreenshotFailed = false
+            launch()
         }
     }
 
@@ -686,7 +737,9 @@ object CatchDev {
         outbox = null
         delivery = null
         purgeOnStart = false
+        startedActivities = 0
         screens.forgetForTesting()
+        shakeHint.forgetForTesting()
     }
 
     /**
@@ -853,14 +906,17 @@ object CatchDev {
                     if (activity is ReporterActivity || activity is AnnotateActivity) return
                     currentActivity = WeakReference(activity)
                     registerSensor()
+                    shakeHint.resumed(activity)
                 }
 
                 override fun onActivityPaused(activity: Activity) {
                     if (activity is ReporterActivity || activity is AnnotateActivity) return
                     unregisterSensor()
+                    shakeHint.left(activity)
                 }
 
                 override fun onActivityDestroyed(activity: Activity) {
+                    shakeHint.left(activity)
                     // Don't release the latch on a config-change recreation (a reporter is
                     // still on screen); only when it's genuinely finishing.
                     if (activity is ReporterActivity && !activity.isChangingConfigurations) {
@@ -884,7 +940,10 @@ object CatchDev {
                  */
                 override fun onActivityStarted(activity: Activity) {
                     val enteredForeground = synchronized(lock) { startedActivities++ == 0 }
-                    if (enteredForeground) flushOutbox()
+                    if (enteredForeground) {
+                        flushOutbox()
+                        shakeHint.refresh()
+                    }
                 }
 
                 override fun onActivityStopped(activity: Activity) {
@@ -911,5 +970,24 @@ object CatchDev {
 
     private fun onShake() {
         if (isShakeToReportEnabled) presentReporter()
+    }
+
+    /** What the hint may do now, or null when it may not show: not started, or switched off. */
+    private fun hintConditions(): ShakeHint.Conditions? = synchronized(lock) {
+        val current = configuration
+        if (current == null || !shakeEnabled || !shakeHintEnabled) {
+            null
+        } else {
+            ShakeHint.Conditions(current, shakeHintInterval, appearance, reporterOpen = presenting || reporterAlive)
+        }
+    }
+
+    /** The hint, or shake to report, was switched: off takes a hint that shows away, on asks for its config. */
+    private fun hintSwitched(on: Boolean) {
+        if (!on) {
+            mainHandler.post { shakeHint.remove() }
+        } else if (synchronized(lock) { startedActivities } > 0) {
+            shakeHint.refresh()
+        }
     }
 }

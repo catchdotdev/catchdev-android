@@ -88,6 +88,8 @@ CatchDev.setScreen("Cart")                      // name the screen that is showi
 CatchDev.setMetadata(mapOf("plan" to "pro"))    // custom key/values
 CatchDev.setEnvironment("production")           // tag the environment
 CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
+CatchDev.isShakeHintEnabled = false             // no "Shake to Report" hint: see The shake hint
+CatchDev.shakeHintIntervalDays = 30             // show the hint at most once in 30 days (default 7)
 
 // The areas offered by the reporter's "Area" picker. Defaults to
 // CatchDev.DEFAULT_AREAS (Login / Payments / Performance / Other). The picker is a
@@ -104,6 +106,39 @@ CatchDev.presentReporter()                      // open the reporter manually
 
 The full options reference, including a failed-request recorder for OkHttp:
 [catch.dev/docs/android](https://catch.dev/docs/android#_4-options).
+
+## The shake hint
+
+People don't know that they can shake your app. So the SDK tells them: a small capsule that reads
+**Shake to Report** slides into the bottom corner of the screen about a second after your app
+comes to the front, stays about four seconds, and slides out. A tap on it opens the reporter, as a
+shake does. It is on by default, and needs no code.
+
+```kotlin
+CatchDev.isShakeHintEnabled = false     // never show it
+CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default is 7
+```
+
+- **How often.** At most once in `shakeHintIntervalDays` days, counted on the device from the last
+  time it showed. `0` shows it at every launch of the app: once per process, and not again when
+  the app comes back to the front. A negative value is `0`.
+- **How it looks.** Set its background colour, its text colour and its corner radius in the
+  catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
+  install at once. Left alone, it is dark on a light screen and light on a dark one, as
+  [`reporterAppearance`](#api) says.
+- **What it fetches.** The SDK reads those settings with one small request
+  (`GET <endpoint>/api/v1/feedback/config`, with your access key and nothing else) when your app
+  comes to the foreground, at most once a day, and keeps the answer on the device. The hint shows
+  only once the settings have been fetched: on a first launch with no network there is no hint.
+  A request that fails is not repeated until the app next comes to the foreground.
+- **When it stays away.** With `isShakeHintEnabled` or `isShakeToReportEnabled` off (nothing is
+  fetched then either), when the dashboard says off, and while the reporter is open.
+- **Where it is.** In the window of the activity in front, clear of the system bars, the cutout
+  and the keyboard. It takes touches only on itself, and it is never in a report's screenshot. It
+  is one button to a screen reader, and when animations are turned off on the device it appears
+  and disappears without sliding.
+- Call `start` in your `Application`, or in your first activity's `onCreate`. Started later than
+  that, the SDK asks for the settings the next time the app comes to the foreground.
 
 ## Screen names
 
@@ -272,11 +307,24 @@ on its own, straight to storage, and the report is posted last, naming the attac
 A retry mints fresh upload URLs for whatever hasn't uploaded yet and posts the report again
 under the same `reportId`.
 
+The one request the SDK makes without a report is for [the shake hint](#the-shake-hint)'s
+settings, at most once a day:
+
+```
+GET <endpoint>/api/v1/feedback/config
+Header: x-access-token: <apiKey>
+→ { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
+```
+
 ## Privacy (Google Play Data Safety)
 
 CatchDev collects the feedback text, a screenshot of the current screen, and basic device
 info (model, OS version, SDK version, locale) **only when the user initiates a report**
 (shake or `presentReporter()`).
+
+Apart from reports, the SDK asks your endpoint for [the shake hint](#the-shake-hint)'s settings,
+at most once a day while the hint is on. That request carries your access key and nothing about
+the user or the device. Turn the hint off and it is not made.
 
 **In transit.** The report is sent over HTTPS to your catch.dev endpoint, and each attachment
 over HTTPS to the upload URL that endpoint hands out. The SDK enforces this: `start` refuses an
@@ -296,7 +344,9 @@ the files of a reporter open in another of your app's processes. Both folders ar
 rooted in `noBackupFilesDir`, so an undelivered report is **never** copied off the device by
 Android Auto Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
 `dataExtractionRules` exclusion of your own. The SDK never writes your access key to storage:
-each queued report carries only a SHA-256 hash of it.
+each queued report carries only a SHA-256 hash of it. The shake hint's settings, and the time the
+hint was last shown, are kept beside them in `noBackupFilesDir/catchdev/shake-hint.json`; neither
+is about the user, and `reset()` leaves them.
 
 In **Play Console → Data safety**, declare what a report can carry. Each type is collected only
 when a user chooses to send a report, so you can mark it optional. catch.dev processes reports on
@@ -400,7 +450,7 @@ The library manifest declares two permissions, both merged into your app automat
 
 | Permission | Why |
 |---|---|
-| `INTERNET` | send reports to the catch.dev API |
+| `INTERNET` | send reports to the catch.dev API, and read the shake hint's settings |
 | `ACCESS_NETWORK_STATE` | detect that the network is back, to flush reports queued offline |
 
 ## Platform support
