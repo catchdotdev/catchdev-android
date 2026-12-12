@@ -316,6 +316,40 @@ class ScreenshotCaptureTest {
     }
 
     /**
+     * A secure window that would not be drawn is a reason for no screenshot all the same. This one
+     * is invisible (its alpha is zero), so it is not among the windows drawn over the screen.
+     */
+    @Test
+    fun aSecureWindowThatWouldNotBeDrawnStillMeansNoScreenshot() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            lateinit var dialog: Dialog
+            scenario.onActivity { host ->
+                dialog = Dialog(host).apply {
+                    requestWindowFeature(Window.FEATURE_NO_TITLE)
+                    window!!.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    window!!.attributes = window!!.attributes.apply { alpha = 0f }
+                    setContentView(solid(host, DIALOG_COLOR, host.window.decorView.width / 2))
+                    show()
+                }
+                assertEquals("precondition: not a window that is drawn", 0, AppWindows.over(host.window.decorView).size)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            try {
+                scenario.onActivity { host ->
+                    assertEquals("precondition: not a window that is drawn", 0, AppWindows.over(host.window.decorView).size)
+                }
+                CatchDev.presentReporter()
+                waitForTag(MISSING_NOTE)
+                tag("catchdev.reporter.attachment.0").check(doesNotExist())
+                assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+                tag("catchdev.reporter.cancel").perform(click())
+            } finally {
+                scenario.onActivity { dialog.dismiss() }
+            }
+        }
+    }
+
+    /**
      * One reporter at a time. A second shake, or a second tap on the host's own button, while
      * the reporter is opening or open does nothing; once it is closed, the next one opens.
      */

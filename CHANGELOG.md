@@ -33,5 +33,8 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
 
 ### Notes
 
+- On Android 7 to 9 the app's windows are listed from a field Android doesn't publish. Android 9
+  reports that read to an app that asked StrictMode for `detectNonSdkApiUsage()`; with
+  `penaltyDeath()` such an app stops when the reporter opens. `detectAll()` doesn't ask for it.
 - `setOnFeedbackSentListener`: set it before `start` to also hear of reports an earlier run left
   queued. `start` begins sending those at once.

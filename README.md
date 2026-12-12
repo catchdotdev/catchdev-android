@@ -96,7 +96,7 @@ CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
 CatchDev.areas = listOf("Checkout", "Search", "Profile", "Notifications")
 CatchDev.isAutomaticBreadcrumbsEnabled = false  // record only the screens you name
 CatchDev.isNetworkCaptureEnabled = true         // include failed requests you record
-CatchDev.reporterAppearance = ReporterAppearance.DARK  // the reporter follows the app's dark mode; this fixes it
+CatchDev.reporterAppearance = ReporterAppearance.DARK  // the reporter follows the app's dark mode; this sets it
 CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
 CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback: set it before start
 CatchDev.presentReporter()                      // open the reporter manually
