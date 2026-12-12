@@ -23,9 +23,12 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.3")
+    implementation("dev.catch:catchdev-android:0.2.4")
 }
 ```
+
+The library is `dev.catch:catchdev-android` and its package is `dev.catchdev`: import
+`dev.catchdev.CatchDev`. What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -78,7 +81,8 @@ default.
 
 ```kotlin
 CatchDev.start(context, apiKey)                 // + optional https endpoint for self-hosted/local
-CatchDev.setUser(id, email)                     // attach an end-user identity
+CatchDev.setUser(id)                            // who is using the app: your own id for them
+CatchDev.setUser(id, email)                     // the same, with an address to answer
 CatchDev.reset()                                // on sign-out: forget the user, delete queued reports
 CatchDev.setScreen("Cart")                      // name the screen that is showing: see Screen names
 CatchDev.setMetadata(mapOf("plan" to "pro"))    // custom key/values
@@ -92,8 +96,9 @@ CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
 CatchDev.areas = listOf("Checkout", "Search", "Profile", "Notifications")
 CatchDev.isAutomaticBreadcrumbsEnabled = false  // record only the screens you name
 CatchDev.isNetworkCaptureEnabled = true         // include failed requests you record
+CatchDev.reporterAppearance = ReporterAppearance.DARK  // the reporter follows the app's dark mode; this fixes it
 CatchDev.isDebugLoggingEnabled = true           // logcat diagnostics (tag: CatchDev)
-CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback
+CatchDev.setOnFeedbackSentListener { ok, id, error -> }  // delivery callback: set it before start
 CatchDev.presentReporter()                      // open the reporter manually
 ```
 
@@ -207,8 +212,23 @@ switches them too.
 - In an activity's `onCreate`, call `setScreen` after `super.onCreate()`.
 - It is cut to 200 characters. Don't put personal data in it.
 
-A dialog needs no name: the report is about the screen below it. If you name one, name the screen
-again when it closes.
+A dialog keeps the name of the screen below it. That suits a confirmation or a menu. A dialog
+that is a page of its own (a login sheet, a search page, a bottom sheet with a form) is what the
+report is about, so name it when it shows and name the screen below again when it closes:
+
+```kotlin
+class LoginSheet : BottomSheetDialogFragment() {
+    override fun onStart() {
+        super.onStart()
+        CatchDev.setScreen("Log in")
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        super.onDismiss(dialog)
+        CatchDev.setScreen("Home") // the screen that shows again
+    }
+}
+```
 
 The SDK still records activities by itself, so in such an app the trail can start with
 `MainActivity`, which shows before the first of its screens does. Set
@@ -219,8 +239,13 @@ The SDK still records activities by itself, so in such an app the trail can star
 `start` installs an app-wide shake detector (an accelerometer listener registered via
 `Application.ActivityLifecycleCallbacks`, which also tracks the foreground Activity). On a
 shake it captures the current window with **PixelCopy** (on Android 7, by drawing the view
-hierarchy) and opens a self-contained `ReporterActivity`. If no screenshot can be taken (a secure
-screen, or a capture that fails), the reporter says so where the screenshot would be. Markup is
+hierarchy), draws the app's other windows over it (dialogs, bottom sheets, menus and other
+pop-ups, each where it is on the screen), and opens a self-contained `ReporterActivity`. A video
+or a map inside a dialog comes out blank. If no screenshot can be taken (a secure screen, a secure
+dialog over any screen, or a capture that fails), the reporter says so where the screenshot would
+be. The reporter is dark when the screen it opens over is, the app's own night mode included
+(`AppCompatDelegate.setDefaultNightMode`); `CatchDev.reporterAppearance` fixes it for an app
+that draws its own dark theme. Back, or Close, with something typed asks before it discards it. Markup is
 drawn into the screenshot when the user taps Done on the annotation screen.
 
 On **Send** the report and its attachments are first saved on the device (see
@@ -428,7 +453,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.3: 0.2.4, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.4: 0.2.5, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was

@@ -1,0 +1,35 @@
+# Changelog
+
+What each version of the SDK changed for an app that updates to it, newest first. The date beside
+a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
+did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
+
+## 0.2.4 (unreleased)
+
+### Added
+
+- `CatchDev.reporterAppearance` (`ReporterAppearance.AUTOMATIC`, `LIGHT`, `DARK`), for an app that
+  draws its own dark theme without telling Android.
+- `CatchDev.setUser(id)`: the id alone, with no email. `setUser(id, email)` is unchanged.
+
+### Changed
+
+- **The screenshot holds everything the app has on screen.** Dialogs, bottom sheets, menus and
+  other pop-ups are drawn over the activity, each where it is, over the dimming it asks for. Until
+  now the screenshot was of the activity's window alone, so a report sent from a page shown as a
+  dialog pictured the page under it. If your app shows something in a dialog that must not leave
+  the device, give that dialog's window `FLAG_SECURE`: a secure dialog, like a secure activity,
+  means no screenshot at all. A video or a map inside a dialog (a `SurfaceView` or `TextureView`)
+  comes out blank, and so do window shadows.
+- **The reporter follows the app's own dark mode.** It is dark when the screen it opens over is,
+  as set with `AppCompatDelegate.setDefaultNightMode`, where it used to follow the phone's setting
+  only.
+- **Back, or Close, with something typed asks first** ("Discard this report?"). A typed
+  description, an attached file or a drawing on the screenshot counts. With nothing typed the
+  reporter closes as before.
+- The reporter's dialogs are dark when the reporter is.
+
+### Notes
+
+- `setOnFeedbackSentListener`: set it before `start` to also hear of reports an earlier run left
+  queued. `start` begins sending those at once.

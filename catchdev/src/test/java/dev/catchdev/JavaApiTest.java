@@ -37,6 +37,7 @@ public class JavaApiTest {
         CatchDev.setScreen(null);
         CatchDev.setAreas(CatchDev.DEFAULT_AREAS);
         CatchDev.setContactFieldEnabled(false);
+        CatchDev.setReporterAppearance(ReporterAppearance.AUTOMATIC);
         CatchDev.setScreenshotAttachmentEnabled(true);
         CatchDev.setAutomaticBreadcrumbsEnabled(true);
         CatchDev.setNetworkCaptureEnabled(false);
@@ -48,7 +49,9 @@ public class JavaApiTest {
     @Test
     public void everyOptionHasAJavaSpelling() {
         CatchDev.setUser("123", "user@example.com");
+        CatchDev.setUser("123"); // the id alone: no email goes to Catch
         CatchDev.setUserEmail("user@example.com");
+        CatchDev.setReporterAppearance(ReporterAppearance.DARK);
         CatchDev.setMetadata(Collections.singletonMap("screen", "Checkout"));
         CatchDev.putMetadata("cartId", "42");
         CatchDev.setEnvironment("production");

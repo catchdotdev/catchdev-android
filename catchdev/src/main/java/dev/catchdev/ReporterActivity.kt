@@ -137,8 +137,8 @@ class ReporterActivity : Activity() {
     /**
      * The same refusal on Android 13 and later, where [onBackPressed] never runs once the host
      * turns on predictive back (`android:enableOnBackInvokedCallback`, and the default for apps
-     * that target Android 16). Registered only while leaving is refused, so Back and its system
-     * animation work as usual the rest of the time. See [updateBackGuard].
+     * that target Android 16). Registered only while leaving is refused or there is a draft to ask
+     * about ([leave]), so Back and its system animation work as usual the rest of the time. See [updateBackGuard].
      */
     private var backBlocker: OnBackInvokedCallback? = null
 
@@ -163,7 +163,10 @@ class ReporterActivity : Activity() {
         // that can't be encoded leaves the report without one too.
         originalScreenshot?.let { if (!seedScreenshot(it)) screenshotMissing = true }
 
-        rootFrame = FrameLayout(this).apply { setBackgroundColor(theme.bg) }
+        rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(theme.bg)
+            tag = "catchdev.reporter.root"
+        }
         rootFrame.addView(buildContent(), FrameLayout.LayoutParams(MATCH, MATCH))
         setContentView(rootFrame)
         layOutEdgeToEdge(rootFrame)
@@ -172,14 +175,48 @@ class ReporterActivity : Activity() {
         refreshForTab()
     }
 
-    override fun onBackPressed() {
-        if (leavingRefused) return
-        @Suppress("DEPRECATION")
-        super.onBackPressed()
+    override fun onBackPressed() = leave()
+
+    /**
+     * Something the person would lose by leaving: words typed, a file attached, a drawing on the
+     * screenshot. Not while an overlay is up: the report is then being sent, or was.
+     */
+    private val hasDraft: Boolean
+        get() = ::rootFrame.isInitialized && rootFrame.findViewWithTag<View>(OVERLAY_TAG) == null &&
+            (drafts.values.any { it.isNotBlank() } || pendingFileReads > 0 ||
+                attachments.any { it.kind == AttachmentKind.FILE || it.annotated })
+
+    private var discardDialog: AlertDialog? = null
+
+    /**
+     * Back and the Close button. With a draft, ask first: until 0.2.4 one Back, or a Back swipe
+     * from the edge, threw away what the person had typed.
+     */
+    private fun leave() {
+        if (leavingRefused || isFinishing) return
+        if (!hasDraft) {
+            finish()
+            return
+        }
+        if (discardDialog?.isShowing == true) return
+        discardDialog = dialog()
+            .setTitle("Discard this report?")
+            .setMessage("What you wrote hasn’t been sent.")
+            .setNegativeButton("Keep editing", null)
+            .setPositiveButton("Discard") { _, _ -> finish() }
+            .show()
     }
+
+    /** A dialog in the reporter's own palette: the activity's theme is the light one. */
+    private fun dialog(): AlertDialog.Builder =
+        AlertDialog.Builder(
+            this,
+            if (theme.dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert,
+        )
 
     override fun onDestroy() {
         super.onDestroy()
+        discardDialog?.dismiss()
         updateBackGuard() // isDestroyed is already true here, so this lets go of the callback
         // Delete the staged files on the send thread, so behind any Send that is still copying
         // them into the outbox.
@@ -300,7 +337,7 @@ class ReporterActivity : Activity() {
             contentDescription = "Close"
             isClickable = true
             isFocusable = true
-            setOnClickListener { if (!loading) finish() }
+            setOnClickListener { if (!loading) leave() }
         }
         bar.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
         bar.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
@@ -355,6 +392,7 @@ class ReporterActivity : Activity() {
             addTextChangedListener(object : TextWatcher {
                 override fun afterTextChanged(s: Editable?) {
                     drafts[reportType] = s?.toString() ?: ""
+                    updateBackGuard()
                 }
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -645,6 +683,7 @@ class ReporterActivity : Activity() {
     }
 
     private fun refreshAttachments() {
+        updateBackGuard() // a file or a drawing is a draft
         attachmentsRow.removeAllViews()
         val empty = attachments.isEmpty() && pendingFileReads == 0
         attachmentsScroll.visibility = if (empty) View.GONE else View.VISIBLE
@@ -1000,7 +1039,7 @@ class ReporterActivity : Activity() {
     /** Hold or release the predictive-back refusal to match [leavingRefused]; see [backBlocker]. */
     private fun updateBackGuard() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            blockBack(leavingRefused && !isFinishing && !isDestroyed)
+            blockBack((leavingRefused || hasDraft) && !isFinishing && !isDestroyed)
         }
     }
 
@@ -1008,10 +1047,10 @@ class ReporterActivity : Activity() {
     private fun blockBack(block: Boolean) {
         val registered = backBlocker
         if (block && registered == null) {
-            // Does nothing, which is the point: Back is swallowed. An app that hasn't opted in to
-            // predictive back has the platform log a warning and ignore this; onBackPressed
-            // refuses for it instead.
-            val callback = OnBackInvokedCallback {}
+            // While a send is under way this does nothing, which is the point: Back is swallowed.
+            // With a draft it asks before leaving. An app that hasn't opted in to predictive back
+            // has the platform log a warning and ignore this; onBackPressed does the same for it.
+            val callback = OnBackInvokedCallback { leave() }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
             backBlocker = callback
         } else if (!block && registered != null) {
@@ -1225,7 +1264,7 @@ class ReporterActivity : Activity() {
         // Only without a durable outbox: the report landed but its attachments didn't, and
         // there is nothing on disk to retry from. Send again re-sends under the same report id.
         if (error is CatchDevAttachmentsNotDelivered) {
-            AlertDialog.Builder(this)
+            dialog()
                 .setTitle("Couldn’t upload attachments")
                 .setMessage("Your report was sent, but its attachments weren’t. Tap Send to try again.")
                 .setPositiveButton("OK", null)
@@ -1238,7 +1277,7 @@ class ReporterActivity : Activity() {
                 "Feedback isn’t set up correctly for this app. Please contact the developer."
             else -> "Something went wrong. Please try again."
         }
-        AlertDialog.Builder(this).setTitle("Couldn’t send report").setMessage(message).setPositiveButton("OK", null).show()
+        dialog().setTitle("Couldn’t send report").setMessage(message).setPositiveButton("OK", null).show()
     }
 
     // MARK: - Helpers

@@ -1,6 +1,7 @@
 package dev.catchdev
 
 import android.app.Activity
+import android.app.Dialog
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,11 @@ import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import android.widget.PopupWindow
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.test.core.app.ActivityScenario
@@ -27,6 +33,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.hamcrest.CoreMatchers.equalTo
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -55,6 +62,7 @@ class ScreenshotCaptureTest {
         CatchDev.clearOutboxForTesting()
         CatchDev.isDebugLoggingEnabled = true // logs the capture path: adb logcat -s CatchDev
         ScreenshotCapturer.lastCaptureMethod = null
+        ScreenshotCapturer.lastCaptureWindowsOver = 0
     }
 
     @After
@@ -174,6 +182,104 @@ class ScreenshotCaptureTest {
     }
 
     /**
+     * A dialog is a window of its own, over the activity's. A page shown as a dialog (a login
+     * sheet, a search page, a bottom sheet) is what the person was looking at, and until 0.2.4 the
+     * screenshot showed the page under it instead. On API 24 to 28 the windows are found another
+     * way than from 29 (see AppWindows), and this runs on both.
+     */
+    @Test
+    fun aDialogOverTheScreenIsInTheScreenshot() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            lateinit var dialog: Dialog
+            scenario.onActivity { host ->
+                dialog = Dialog(host).apply {
+                    requestWindowFeature(Window.FEATURE_NO_TITLE)
+                    setContentView(solid(host, DIALOG_COLOR, host.window.decorView.width / 2))
+                    show()
+                }
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync() // the dialog has drawn
+            try {
+                CatchDev.presentReporter()
+                waitForTag("catchdev.reporter.attachment.0")
+
+                assertEquals("windows over the screen in the screenshot", 1, ScreenshotCapturer.lastCaptureWindowsOver)
+                val (middle, edge) = middleAndLeftEdgeOfTheScreenshot()
+                assertTrue(
+                    "middle pixel #${Integer.toHexString(middle)} should be the dialog's #${Integer.toHexString(DIALOG_COLOR)}",
+                    sameColour(middle, DIALOG_COLOR),
+                )
+                // Beside the dialog the screen shows through the dimming a dialog asks for: the
+                // host's colour, darker, as the person saw it.
+                assertFalse("the screen beside the dialog is dimmed", sameColour(edge, CaptureHostActivity.HOST_COLOR))
+                assertTrue(
+                    "edge pixel #${Integer.toHexString(edge)} should be the host's colour, dimmed",
+                    Color.green(edge) > Color.red(edge) && Color.green(edge) > Color.blue(edge) &&
+                        Color.green(edge) < Color.green(CaptureHostActivity.HOST_COLOR),
+                )
+                tag("catchdev.reporter.cancel").perform(click())
+            } finally {
+                scenario.onActivity { dialog.dismiss() }
+            }
+        }
+    }
+
+    /** A menu or another pop-up is a window too, with no dimming: the screen beside it is as it was. */
+    @Test
+    fun aPopupOverTheScreenIsInTheScreenshot() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            lateinit var popup: PopupWindow
+            scenario.onActivity { host ->
+                val side = host.window.decorView.width / 2
+                popup = PopupWindow(solid(host, DIALOG_COLOR, side), side, side)
+                popup.showAtLocation(host.window.decorView, Gravity.CENTER, 0, 0)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            try {
+                CatchDev.presentReporter()
+                waitForTag("catchdev.reporter.attachment.0")
+
+                assertEquals("windows over the screen in the screenshot", 1, ScreenshotCapturer.lastCaptureWindowsOver)
+                val (middle, edge) = middleAndLeftEdgeOfTheScreenshot()
+                assertTrue("middle pixel #${Integer.toHexString(middle)} should be the pop-up's", sameColour(middle, DIALOG_COLOR))
+                assertTrue("edge pixel #${Integer.toHexString(edge)} should be the host's", sameColour(edge, CaptureHostActivity.HOST_COLOR))
+                tag("catchdev.reporter.cancel").perform(click())
+            } finally {
+                scenario.onActivity { popup.dismiss() }
+            }
+        }
+    }
+
+    /**
+     * A dialog the host marked secure (a PIN, a card number) over a screen that isn't: nothing is
+     * captured, not the dialog and not the screen under it, and the reporter says so.
+     */
+    @Test
+    fun aSecureDialogOverTheScreenIsNotCapturedAndNeitherIsTheScreen() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            lateinit var dialog: Dialog
+            scenario.onActivity { host ->
+                dialog = Dialog(host).apply {
+                    requestWindowFeature(Window.FEATURE_NO_TITLE)
+                    window!!.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    setContentView(solid(host, DIALOG_COLOR, host.window.decorView.width / 2))
+                    show()
+                }
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            try {
+                CatchDev.presentReporter()
+                waitForTag(MISSING_NOTE)
+                tag("catchdev.reporter.attachment.0").check(doesNotExist())
+                assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+                tag("catchdev.reporter.cancel").perform(click())
+            } finally {
+                scenario.onActivity { dialog.dismiss() }
+            }
+        }
+    }
+
+    /**
      * One reporter at a time. A second shake, or a second tap on the host's own button, while
      * the reporter is opening or open does nothing; once it is closed, the next one opens.
      */
@@ -249,6 +355,26 @@ class ScreenshotCaptureTest {
         }
     }
 
+    /** A square of one colour, [side] pixels each way. */
+    private fun solid(context: Context, colour: Int, side: Int) =
+        View(context).apply {
+            setBackgroundColor(colour)
+            minimumWidth = side
+            minimumHeight = side
+        }
+
+    /** The screenshot's middle pixel, and one at its left edge, halfway down. */
+    private fun middleAndLeftEdgeOfTheScreenshot(): Pair<Int, Int> {
+        var pixels = 0 to 0
+        tag("catchdev.reporter.attachment.0").check { view, notFound ->
+            if (view == null) throw notFound
+            val image = (view as ViewGroup).getChildAt(0) as ImageView
+            val bitmap = (image.drawable as BitmapDrawable).bitmap
+            pixels = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2) to bitmap.getPixel(bitmap.width / 50, bitmap.height / 2)
+        }
+        return pixels
+    }
+
     private fun sameColour(a: Int, b: Int, tolerance: Int = 3) =
         abs(Color.red(a) - Color.red(b)) <= tolerance &&
             abs(Color.green(a) - Color.green(b)) <= tolerance &&
@@ -273,5 +399,8 @@ class ScreenshotCaptureTest {
     private companion object {
         /** The reporter's note that the report has no screenshot. */
         const val MISSING_NOTE = "catchdev.reporter.screenshot.missing"
+
+        /** Opaque, and nothing like the host's green. */
+        const val DIALOG_COLOR = 0xFF6A1B9A.toInt()
     }
 }

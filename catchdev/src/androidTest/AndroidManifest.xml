@@ -19,6 +19,11 @@
             android:name="dev.catchdev.NamedHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- A screen of an app that sets its own dark mode (ReporterAppearanceOnDeviceTest). Test APK only. -->
+        <activity
+            android:name="dev.catchdev.NightHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity
             android:name="dev.catchdev.TranslucentHostActivity"
             android:exported="false"

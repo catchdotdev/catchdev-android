@@ -245,6 +245,39 @@ class ReporterActivityTest {
         }
     }
 
+    /**
+     * Back with words typed asks before it throws them away, pressed for real. On Android 16 this
+     * goes through the reporter's `OnBackInvokedCallback` (predictive back is on for an app that
+     * targets 36), below that through `onBackPressed`.
+     */
+    @Test
+    fun theBackKeyWithWordsTypedAsksBeforeDiscardingThem() {
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").perform(typeText("Half a report"), closeSoftKeyboard())
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+
+            onView(withText("Discard this report?")).inRoot(isDialog()).check(matches(isDisplayed()))
+            onView(withText("Keep editing")).inRoot(isDialog()).perform(click())
+            assertEquals("Keep editing left the reporter open", Lifecycle.State.RESUMED, scenario.state)
+            tag("catchdev.reporter.message").check(matches(withText("Half a report")))
+
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            onView(withText("Discard")).inRoot(isDialog()).perform(click())
+            assertFinishes(scenario)
+            assertNull(server.takeRequest(1, TimeUnit.SECONDS))
+        }
+    }
+
+    /** With nothing typed there is nothing to ask about: Back closes the reporter. */
+    @Test
+    fun theBackKeyWithNothingTypedClosesTheReporter() {
+        ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
+            tag("catchdev.reporter.message").check(matches(isDisplayed()))
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertFinishes(scenario)
+        }
+    }
+
     @Test
     fun cancelDismissesWithoutSubmitting() {
         ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->

@@ -99,3 +99,13 @@ internal data class FailedRequest(val method: String, val url: String, val statu
 
 /** One visited screen in the breadcrumb trail. */
 internal data class Breadcrumb(val screen: String, val time: String)
+
+/**
+ * Whether the reporter is light or dark. Set it with [CatchDev.reporterAppearance].
+ *
+ * - [AUTOMATIC] (the default): as the screen it opens over. That is the phone's setting, or the
+ *   app's own when the app sets one with `AppCompatDelegate.setDefaultNightMode`.
+ * - [LIGHT], [DARK]: always that one. For an app that draws its own dark theme without telling
+ *   Android, as a Compose theme with its own switch does.
+ */
+enum class ReporterAppearance { AUTOMATIC, LIGHT, DARK }

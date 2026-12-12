@@ -105,6 +105,7 @@ object CatchDev {
     // declaration order, so referencing it earlier would leave this null at class-init time.
     private var areaList: List<String> = DEFAULT_AREAS
     private var screenshotAttachmentEnabled = true
+    private var appearance = ReporterAppearance.AUTOMATIC
     private var installed = false
     private var presenting = false
     private var reporterAlive = false
@@ -196,8 +197,14 @@ object CatchDev {
         flushOutbox()
     }
 
+    /**
+     * Who is using the app, sent with each report. Pass the id alone, your own id for the person,
+     * to keep email addresses out of Catch: `setUser("u_123")`. A report then has no address to
+     * answer unless the person types one in the Contact email field.
+     */
     @JvmStatic
-    fun setUser(id: String?, email: String?) = synchronized(lock) { user = FeedbackUser(id, email) }
+    @JvmOverloads
+    fun setUser(id: String?, email: String? = null) = synchronized(lock) { user = FeedbackUser(id, email) }
 
     /**
      * Set (or clear) just the end user's email — a first-class way to pre-fill the report's
@@ -262,6 +269,11 @@ object CatchDev {
     @JvmStatic
     fun setEnvironment(environment: String?) = synchronized(lock) { this.environment = environment }
 
+    /**
+     * Hear each report's final outcome, once. Set it before [start] to also hear of the reports an
+     * earlier run left queued: [start] begins sending those at once, and an outcome that arrives
+     * while no listener is set is not kept for a later one.
+     */
     @JvmStatic
     fun setOnFeedbackSentListener(listener: OnFeedbackSentListener?) =
         synchronized(lock) { this.listener = listener }
@@ -310,6 +322,19 @@ object CatchDev {
     var isScreenshotAttachmentEnabled: Boolean
         get() = synchronized(lock) { screenshotAttachmentEnabled }
         set(value) = synchronized(lock) { screenshotAttachmentEnabled = value }
+
+    /**
+     * Whether the reporter is light or dark. By default ([ReporterAppearance.AUTOMATIC]) it is as
+     * the screen it opens over: the phone's setting, or the app's own when the app sets its night
+     * mode with `AppCompatDelegate.setDefaultNightMode`. An app that draws its own dark theme
+     * without telling Android (a Compose theme with its own switch) sets
+     * [ReporterAppearance.DARK] or [ReporterAppearance.LIGHT] when that switch changes. Read as the
+     * reporter is asked for.
+     */
+    @JvmStatic
+    var reporterAppearance: ReporterAppearance
+        get() = synchronized(lock) { appearance }
+        set(value) = synchronized(lock) { appearance = value }
 
     /**
      * Name the screen that is showing now. A report sent from it carries the name, and so does the
@@ -414,7 +439,10 @@ object CatchDev {
             pendingScreenName = screens.nameOf(activity)
             val launch = {
                 try {
-                    activity.startActivity(Intent(activity, ReporterActivity::class.java))
+                    val dark = ReporterColors.darkFor(activity, synchronized(lock) { appearance })
+                    activity.startActivity(
+                        Intent(activity, ReporterActivity::class.java).putExtra(ReporterColors.EXTRA_DARK, dark),
+                    )
                 } catch (e: Exception) {
                     pendingScreenshot = null
                     pendingScreenshotFailed = false
