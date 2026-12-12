@@ -27,6 +27,7 @@ import androidx.test.espresso.ViewAction
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
 import androidx.test.espresso.action.ViewActions.scrollTo
+import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
@@ -253,7 +254,9 @@ class ReporterActivityTest {
     @Test
     fun theBackKeyWithWordsTypedAsksBeforeDiscardingThem() {
         ActivityScenario.launch(ReporterActivity::class.java).use { scenario ->
-            tag("catchdev.reporter.message").perform(typeText("Half a report"), closeSoftKeyboard())
+            // replaceText, not typeText: with the keyboard up, the first Back would only close it.
+            tag("catchdev.reporter.message").perform(replaceText("Half a report"))
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
 
             onView(withText("Discard this report?")).inRoot(isDialog()).check(matches(isDisplayed()))

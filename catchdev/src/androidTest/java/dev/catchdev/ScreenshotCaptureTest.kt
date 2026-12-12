@@ -224,6 +224,42 @@ class ScreenshotCaptureTest {
         }
     }
 
+    /**
+     * A dialog the screen shows as it is created (a consent dialog; any dialog fragment after a
+     * rotation) is added before the activity's own window, which Android adds after `onResume`.
+     * It is in the screenshot all the same.
+     */
+    @Test
+    fun aDialogShownAsTheScreenIsCreatedIsInTheScreenshot() {
+        val intent = Intent(ApplicationProvider.getApplicationContext<Context>(), CaptureHostActivity::class.java)
+            .putExtra(CaptureHostActivity.EXTRA_DIALOG_AT_START, false)
+        ActivityScenario.launch<CaptureHostActivity>(intent).use {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            CatchDev.presentReporter()
+            waitForTag("catchdev.reporter.attachment.0")
+
+            assertEquals("windows over the screen in the screenshot", 1, ScreenshotCapturer.lastCaptureWindowsOver)
+            val (middle, _) = middleAndLeftEdgeOfTheScreenshot()
+            assertTrue("middle pixel #${Integer.toHexString(middle)} should be the dialog's", sameColour(middle, DIALOG_COLOR))
+            tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
+    /** And when that dialog is secure, nothing is captured. */
+    @Test
+    fun aSecureDialogShownAsTheScreenIsCreatedMeansNoScreenshot() {
+        val intent = Intent(ApplicationProvider.getApplicationContext<Context>(), CaptureHostActivity::class.java)
+            .putExtra(CaptureHostActivity.EXTRA_DIALOG_AT_START, true)
+        ActivityScenario.launch<CaptureHostActivity>(intent).use {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            CatchDev.presentReporter()
+            waitForTag(MISSING_NOTE)
+            tag("catchdev.reporter.attachment.0").check(doesNotExist())
+            assertNull("no capture ran", ScreenshotCapturer.lastCaptureMethod)
+            tag("catchdev.reporter.cancel").perform(click())
+        }
+    }
+
     /** A menu or another pop-up is a window too, with no dimming: the screen beside it is as it was. */
     @Test
     fun aPopupOverTheScreenIsInTheScreenshot() {
@@ -400,7 +436,6 @@ class ScreenshotCaptureTest {
         /** The reporter's note that the report has no screenshot. */
         const val MISSING_NOTE = "catchdev.reporter.screenshot.missing"
 
-        /** Opaque, and nothing like the host's green. */
-        const val DIALOG_COLOR = 0xFF6A1B9A.toInt()
+        const val DIALOG_COLOR = CaptureHostActivity.DIALOG_COLOR
     }
 }

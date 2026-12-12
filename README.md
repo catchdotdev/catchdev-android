@@ -241,7 +241,7 @@ The SDK still records activities by itself, so in such an app the trail can star
 shake it captures the current window with **PixelCopy** (on Android 7, by drawing the view
 hierarchy), draws the app's other windows over it (dialogs, bottom sheets, menus and other
 pop-ups, each where it is on the screen), and opens a self-contained `ReporterActivity`. A video
-or a map inside a dialog comes out blank. If no screenshot can be taken (a secure screen, a secure
+or a map inside a dialog comes out blank; [CHANGELOG.md](CHANGELOG.md) has the other limits. If no screenshot can be taken (a secure screen, a secure
 dialog over any screen, or a capture that fails), the reporter says so where the screenshot would
 be. The reporter is dark when the screen it opens over is, the app's own night mode included
 (`AppCompatDelegate.setDefaultNightMode`); `CatchDev.reporterAppearance` fixes it for an app

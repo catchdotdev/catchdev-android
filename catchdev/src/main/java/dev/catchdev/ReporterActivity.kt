@@ -142,6 +142,9 @@ class ReporterActivity : Activity() {
      */
     private var backBlocker: OnBackInvokedCallback? = null
 
+    /** Whether Back comes to the reporter first, instead of closing it with the system's animation. */
+    internal val holdsBack: Boolean get() = backBlocker != null
+
     // Snapshot the global toggle ONCE for this reporter instance, so `buildContent` (which
     // builds the lateinit contactField) and `send` (which reads it) can never disagree if a
     // host flips the flag mid-lifecycle — that mismatch would crash on the uninitialized field.
@@ -201,7 +204,7 @@ class ReporterActivity : Activity() {
         if (discardDialog?.isShowing == true) return
         discardDialog = dialog()
             .setTitle("Discard this report?")
-            .setMessage("What you wrote hasn’t been sent.")
+            .setMessage("It hasn’t been sent.")
             .setNegativeButton("Keep editing", null)
             .setPositiveButton("Discard") { _, _ -> finish() }
             .show()
@@ -1186,7 +1189,6 @@ class ReporterActivity : Activity() {
     ) {
         removeOverlay()
         loading = false
-        updateBackGuard()
         val overlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -1253,6 +1255,7 @@ class ReporterActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(200), dp(46)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(26) })
 
         rootFrame.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        updateBackGuard() // the outcome is up: nothing is a draft now, and nothing refuses Back
     }
 
     private fun removeOverlay() {

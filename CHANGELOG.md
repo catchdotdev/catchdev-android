@@ -4,7 +4,7 @@ What each version of the SDK changed for an app that updates to it, newest first
 a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
 did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
 
-## 0.2.4 (unreleased)
+## 0.2.4 (2026-12-12)
 
 ### Added
 
@@ -20,7 +20,9 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
   dialog pictured the page under it. If your app shows something in a dialog that must not leave
   the device, give that dialog's window `FLAG_SECURE`: a secure dialog, like a secure activity,
   means no screenshot at all. A video or a map inside a dialog (a `SurfaceView` or `TextureView`)
-  comes out blank, and so do window shadows.
+  comes out blank, a window's shadow is left out, and its rounded corners can come out square. On
+  Android 8, a dialog showing an image that Coil or Glide loaded as a hardware bitmap is left out
+  of the screenshot.
 - **The reporter follows the app's own dark mode.** It is dark when the screen it opens over is,
   as set with `AppCompatDelegate.setDefaultNightMode`, where it used to follow the phone's setting
   only.

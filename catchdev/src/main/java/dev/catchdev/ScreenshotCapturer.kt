@@ -128,6 +128,9 @@ internal object ScreenshotCapturer {
             val origin = IntArray(2).also { decor.getLocationOnScreen(it) }
             for (root in over) {
                 try {
+                    // Closed while the copy of the activity's window was on its way: it has no
+                    // place on the screen any more.
+                    if (!root.isAttachedToWindow) continue
                     val picture = render(root)
                     val params = root.layoutParams as? WindowManager.LayoutParams
                     if (params != null && params.flags and WindowManager.LayoutParams.FLAG_DIM_BEHIND != 0) {

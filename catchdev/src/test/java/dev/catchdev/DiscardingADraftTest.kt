@@ -73,7 +73,7 @@ class DiscardingADraftTest {
         val question = ShadowAlertDialog.getLatestAlertDialog()
         assertTrue(question.isShowing)
         assertEquals("Discard this report?", shadowOf(question).title)
-        assertEquals("What you wrote hasn’t been sent.", shadowOf(question).message)
+        assertEquals("It hasn’t been sent.", shadowOf(question).message)
 
         question.getButton(DialogInterface.BUTTON_NEGATIVE).also { assertEquals("Keep editing", it.text) }.performClick()
         idle()
@@ -123,6 +123,25 @@ class DiscardingADraftTest {
         val first = ShadowAlertDialog.getLatestAlertDialog()
         back(activity)
         assertTrue(first === ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    /**
+     * With predictive back (Android 13 and later) Back reaches the reporter only while it holds a
+     * callback, so it holds one exactly while there is something to ask about.
+     */
+    @Test
+    fun backIsHeldOnlyWhileThereIsADraft() {
+        val activity = open()
+        assertFalse("nothing typed", activity.holdsBack)
+        type(activity, "A")
+        assertTrue("something typed", activity.holdsBack)
+        type(activity, "")
+        assertFalse("deleted again", activity.holdsBack)
+        type(activity, "Again")
+        back(activity)
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_NEGATIVE).performClick()
+        idle()
+        assertTrue("kept editing", activity.holdsBack)
     }
 
     /** The reporter's palette is what its intent says: decided from the app's screen it opened over. */

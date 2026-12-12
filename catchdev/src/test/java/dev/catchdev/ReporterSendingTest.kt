@@ -104,6 +104,15 @@ class ReporterSendingTest {
         assertTrue(activity.isFinishing)
     }
 
+    /** Once the report is sent nothing is a draft, and Back closes the reporter as the system does it. */
+    @Test
+    fun backIsNotHeldOnceTheReportIsSent() {
+        answer.countDown()
+        val activity = openReporterAndSend("Sent and done")
+        awaitVisible(activity, "catchdev.reporter.success.done")
+        assertFalse(activity.holdsBack)
+    }
+
     /**
      * With nowhere to save the report (the disk refuses it), the send runs from memory. Leaving
      * would abandon it with nothing to retry from and nobody to tell, so the screen stays — for
