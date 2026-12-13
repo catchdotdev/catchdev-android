@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.4")
+    implementation("dev.catch:catchdev-android:0.2.5")
 }
 ```
 
@@ -538,7 +538,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.4: 0.2.5, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.5: 0.2.6, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was
