@@ -24,6 +24,10 @@ import kotlin.reflect.KClass
  * stopped is given a result or a new intent first, and started next.)
  *
  * The app has not started the SDK until the test calls [startSdk].
+ *
+ * The window of the activity in front has the focus, as on a phone, from just after it resumes;
+ * a window behind another, or of an activity that pauses, loses it first. (Robolectric gives no
+ * window the focus by itself, and the "Shake to Report" hint waits for it.)
  */
 class Phone : ExternalResource() {
     /** Where a report says it was sent from: its screen, and the trail of screens, oldest first. */
@@ -82,13 +86,13 @@ class Phone : ExternalResource() {
     ): T {
         val below = opened.lastOrNull()?.controller
         if (inPlace) opened.removeLast().controller.get().finish()
-        below?.pause()
+        below?.windowFocusChanged(false)?.pause()
         val controller = Robolectric.buildActivity(type.java)
         HostActivity.writeNextOnCreate(aboveSuper, inOnCreate)
         controller.create()
         if (controller.get().isFinishing) return controller.destroy().get() // finished in onCreate: never shown
         opened.addLast(Opened(controller, translucent))
-        controller.start().postCreate(null).resume().visible()
+        controller.start().postCreate(null).resume().visible().windowFocusChanged(true)
         if (inPlace) {
             if (translucent) opened[opened.size - 2].controller.restart() // shows again, behind it
             below?.stop()?.destroy()
@@ -106,10 +110,10 @@ class Phone : ExternalResource() {
         val leaving = opened.removeLast()
         leaving.controller.get().finish()
         beforePause()
-        leaving.controller.pause()
+        leaving.controller.windowFocusChanged(false).pause()
         if (!leaving.translucent) front.restart()
         beforeResume()
-        front.resume()
+        front.resume().windowFocusChanged(true)
         leaving.controller.stop().destroy()
     }
 
@@ -119,18 +123,18 @@ class Phone : ExternalResource() {
         val coming = opened.single { it.controller.get() === activity }
         opened.remove(coming)
         opened.addLast(coming)
-        leaving.controller.pause()
+        leaving.controller.windowFocusChanged(false).pause()
         if (!leaving.translucent) coming.controller.restart()
         beforeResume()
-        coming.controller.resume()
+        coming.controller.resume().windowFocusChanged(true)
         leaving.controller.stop().saveInstanceState(Bundle())
     }
 
     /** The Home button, then the app again. [meanwhile] runs while the app is in the background. */
     fun goHomeAndComeBack(meanwhile: () -> Unit = {}) {
-        front.pause().stop().saveInstanceState(Bundle())
+        front.windowFocusChanged(false).pause().stop().saveInstanceState(Bundle())
         meanwhile()
-        front.restart().resume()
+        front.restart().resume().windowFocusChanged(true)
     }
 
     /**
@@ -142,6 +146,7 @@ class Phone : ExternalResource() {
         HostActivity.writeNextOnCreate({}, inOnCreate)
         above.controller.recreate()
         if (above.translucent) below?.controller?.recreate()
+        above.controller.windowFocusChanged(true)
         return above.controller.get()
     }
 
@@ -157,7 +162,7 @@ class Phone : ExternalResource() {
         meanwhile()
         val new = Robolectric.buildActivity(old.get().javaClass)
         opened.addLast(Opened(new, translucent = false))
-        new.create(state).start().restoreInstanceState(state).postCreate(state).resume().visible()
+        new.create(state).start().restoreInstanceState(state).postCreate(state).resume().visible().windowFocusChanged(true)
     }
 
     /** The same with the app's whole process: a new one starts the SDK again. */
@@ -177,7 +182,7 @@ class Phone : ExternalResource() {
         idle()
         val launch = shadowOf(host.get()).nextStartedActivity ?: throw AssertionError("the reporter didn't open")
         val reporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
-        host.pause()
+        host.windowFocusChanged(false).pause()
         reporter.setup()
         host.stop().saveInstanceState(Bundle())
         whileOpen()
@@ -190,7 +195,7 @@ class Phone : ExternalResource() {
         }
         window.findViewWithTag<View>("catchdev.reporter.success.done").performClick()
         reporter.pause()
-        host.restart().resume()
+        host.restart().resume().windowFocusChanged(true)
         reporter.stop().destroy()
 
         val body = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
@@ -211,13 +216,13 @@ class Phone : ExternalResource() {
         idle()
         val launch = shadowOf(host.get()).nextStartedActivity ?: throw AssertionError("the reporter didn't open")
         val reporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
-        host.pause()
+        host.windowFocusChanged(false).pause()
         reporter.setup()
         host.stop().saveInstanceState(Bundle())
         whileOpen(reporter.get())
         reporter.get().finish()
         reporter.pause()
-        host.restart().resume()
+        host.restart().resume().windowFocusChanged(true)
         reporter.stop().destroy()
     }
 

@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.5")
+    implementation("dev.catch:catchdev-android:0.2.6")
 }
 ```
 
@@ -110,15 +110,16 @@ The full options reference, including a failed-request recorder for OkHttp:
 ## The shake hint
 
 People don't know that they can shake your app. So the SDK tells them: a small capsule that reads
-**Shake to Report** slides into the bottom corner of the screen about a second after your app
-comes to the front, stays about four seconds, and slides out. A tap on it opens the reporter, as a
-shake does. It is on by default, and needs no code.
+**Shake to Report** slides into the bottom corner of the screen about a second after a screen of
+your app resumes, when the hint is due, stays about four seconds, and slides out. It is on by
+default, and needs no code.
 
-**For those four seconds it covers the bottom end corner of your screen** (bottom right; bottom
-left in a right-to-left language), 16 dp in from the edges and above the navigation bar and the
-keyboard, **and a tap there opens the reporter** instead of reaching what is under it. The rest of
-the screen works as before, and the hint takes no focus. If that corner holds something people
-reach for the moment a screen opens, make the hint rarer or turn it off:
+**It is a notice, not a button.** For those four seconds it is drawn over the bottom end corner
+of your screen (bottom right; bottom left in a right-to-left language), 16 dp in from the edges and
+above the navigation bar and the keyboard, but it takes no touch: a tap there reaches your view
+under it, such as a bottom bar's last tab, and opens nothing. It never takes the focus, so a
+keyboard's Tab and a D-pad pass it by. If that corner holds something people need to see the
+moment a screen opens, make the hint rarer or turn it off:
 
 ```kotlin
 CatchDev.isShakeHintEnabled = false     // never show it
@@ -132,9 +133,19 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
   install at once. Left alone, it is dark on a light screen and light on a dark one, as
   [`reporterAppearance`](#api) says.
-- **When it counts as shown.** Once it has been in place for a second, or was tapped. A hint that
-  its screen took away sooner (a splash screen that moves on, a turn of the phone) comes up again
-  on the next screen, at most three times in one run of the app.
+- **When it shows.** The SDK looks each time one of your activities resumes, a second after it.
+  It does not show while the activity's window lacks the focus, as it does while a dialog is over
+  it (one you show in `onResume` for consent or a rating, say), or the notification shade is
+  pulled down: it comes a second after the window has the focus again.
+- **When it counts as shown.** Once it has been in place for a second with its window focused, or
+  when the reporter was opened while it showed. A hint that its screen took away sooner (a splash
+  screen that moves on, a turn of the phone), or that a dialog came over, comes up again on the
+  next screen or once the dialog is gone, at most three times in one run of the app.
+- **Its words.** The text is the string resource `catchdev_shake_hint` ("Shake to Report"). To
+  change it, or to translate it, give a string of the same name in your app's resources, such as
+  `<string name="catchdev_shake_hint">Shake to send feedback</string>` in
+  `res/values/strings.xml` and in each `values-<language>` folder you have. A text too long for
+  the screen ends in an ellipsis.
 - **What it fetches.** The SDK reads those settings with one small request
   (`GET <endpoint>/api/v1/feedback/config`) when your app comes to the foreground, and keeps the
   answer on the device. Once it has an answer it asks again a day later at the earliest. After a
@@ -147,17 +158,17 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   when the dashboard says off; while the reporter is open; and on an activity shown as a dialog
   (a floating window).
 - **In your own UI tests.** The hint is a view in your activity's window, so a screenshot test
-  sees it, and a test that taps the bottom end corner in a screen's first seconds opens the
-  reporter. Set `CatchDev.isShakeHintEnabled = false` in your tests' setup, or in the
-  `Application` your tests run with.
+  sees it, and a test that counts the views in a corner finds it (taps go through it). Set
+  `CatchDev.isShakeHintEnabled = false` in your tests' setup, or in the `Application` your tests
+  run with.
 - **If it fails.** Nothing the hint does can stop your app: whatever goes wrong while it is built
   or shown ends with no hint.
 - **How long.** About four seconds, or as long as the person has asked Android for under
   Accessibility, **Time to take action** (Android 10 and later).
 - **Where it is.** In the window of the activity in front, clear of the system bars, the cutout
-  and the keyboard. It takes touches only on itself, and it is never in a report's screenshot. It
-  is one button to a screen reader, and when animations are turned off on the device it appears
-  and disappears without sliding.
+  and the keyboard. It takes no touches and no focus, and it is never in a report's screenshot. A
+  screen reader reads its words as text, not as a button. When animations are turned off on the
+  device it appears and disappears without sliding.
 - Call `start` in your `Application`, or in your first activity's `onCreate`. Started later than
   that, with a screen already showing, the SDK does not know that screen: it asks for the
   settings, and can show the hint, from the next screen that opens or the next time the app comes
@@ -357,7 +368,7 @@ same run of the app. The headers the SDK sets on that request are these three, a
 body: `x-access-token` (your access key), `User-Agent: catchdev-android/<version>` (the SDK's
 version), and `X-CatchDev-Internal: 1` (a constant on every request of the SDK's, by which its
 failed-request recorder leaves the SDK's own calls out). Android's HTTP client adds `Host`,
-`Connection`, `Accept` and `Accept-Encoding`. None of it names the user, the device model, the
+`Connection` and `Accept-Encoding`. None of it names the user, the device model, the
 Android version or the install. As with any request, the server sees the IP address it comes
 from. Turn the hint off and it is not made.
 
@@ -379,9 +390,11 @@ the files of a reporter open in another of your app's processes. Both folders ar
 rooted in `noBackupFilesDir`, so an undelivered report is **never** copied off the device by
 Android Auto Backup or Device-to-Device transfer; you need no `android:fullBackupContent` /
 `dataExtractionRules` exclusion of your own. The SDK never writes your access key to storage:
-each queued report carries only a SHA-256 hash of it. The shake hint's settings, and the time the
-hint was last shown, are kept beside them in `noBackupFilesDir/catchdev/shake-hint.json`; neither
-is about the user, and `reset()` leaves them.
+each queued report carries only a SHA-256 hash of it. The shake hint keeps one small file beside
+them, `noBackupFilesDir/catchdev/shake-hint.json`: the last settings fetched, when they were
+fetched, the endpoint and a SHA-256 hash of the access key they were fetched for, and when the
+hint last counted as shown. A request that failed is remembered in memory only, for that run of
+the app. None of it is about the user, and `reset()` leaves it.
 
 In **Play Console → Data safety**, declare what a report can carry. Each type is collected only
 when a user chooses to send a report, so you can mark it optional. catch.dev processes reports on
@@ -538,7 +551,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.5: 0.2.6, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.6: 0.2.7, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was

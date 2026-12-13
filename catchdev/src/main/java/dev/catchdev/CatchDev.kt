@@ -136,7 +136,7 @@ object CatchDev {
      * The "Shake to Report" hint. Has a lock of its own, which is never held while it asks for
      * [hintConditions], so [lock] and it are never taken one inside the other.
      */
-    internal val shakeHint = ShakeHint(::hintConditions, ::presentReporter)
+    internal val shakeHint = ShakeHint(::hintConditions)
 
     @Volatile
     private var pendingScreenshot: Bitmap? = null
@@ -316,8 +316,12 @@ object CatchDev {
 
     /**
      * Whether the SDK shows the "Shake to Report" hint: a small capsule that slides into the
-     * bottom corner of the screen about a second after the app comes to the front, stays about
-     * four seconds, and opens the reporter when tapped. Defaults to `true`.
+     * bottom corner of the screen about a second after a screen of the app resumes, when it is
+     * due, and stays about four seconds. Defaults to `true`.
+     *
+     * It is a notice only: it takes no touches and no focus, so a tap where it is reaches the
+     * app's view under it. It waits while the screen's window lacks the focus (a dialog is over
+     * it). Its text is the string resource `catchdev_shake_hint`, which the app can override.
      *
      * The hint tells people the app can be shaken, so it shows only while
      * [isShakeToReportEnabled] is on. How it looks, and a switch for it, are in the app's

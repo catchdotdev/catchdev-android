@@ -148,20 +148,21 @@ class RealBackendTest {
     /**
      * The "Shake to Report" hint with the config the backend itself serves for this app
      * (`GET /api/v1/feedback/config`), on a device that has none yet: the hint comes up over the
-     * host screen, a tap on it opens the reporter, and the report sent from there is like any
-     * other, with a screenshot of the screen that has no hint in it to hide.
+     * host screen, the reporter is opened while it shows (as a shake does: the hint itself takes
+     * no tap), and the report sent from there is like any other, with a screenshot of the screen
+     * that has no hint in it to hide.
      *
      * It expects the backend to have the hint on for an app nobody has changed the settings of.
      */
     // check: android <run>-hint <sdk version> type=feedback severity=- area=- email=-
     @Test
-    fun theHintComesUpWithTheBackendsConfigAndATapOnItSendsAReport() {
+    fun theHintComesUpWithTheBackendsConfigAndAReportOpenedOverItIsSent() {
         assumeStep("")
         val run = "$baseRun-hint"
         // As on a first launch: no config on the device, and the hint never shown.
         CatchDev.stopForTesting()
         ShakeHintStore.file(context).delete()
-        CatchDev.shakeHint.visibleMs = 120_000 // long enough to tap it on a busy machine
+        CatchDev.shakeHint.visibleMs = 120_000 // still up when the reporter is opened, on a busy machine
         startAfresh(key, run)
 
         ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
@@ -175,14 +176,14 @@ class RealBackendTest {
                 "no hint came up: the backend did not answer GET /api/v1/feedback/config with shakeHint.enabled true"
             }
             assertEquals("the config was kept, with shakeHint.enabled", true, ShakeHintStore(ShakeHintStore.file(context)).read().config?.enabled)
-            // Slid in, so the tap lands on it.
+            // Slid in, as it is when someone sees it and shakes.
             waitUntil(15_000) { _ ->
                 var there = false
                 scenario.onActivity { there = shown.translationX == 0f && shown.isLaidOut }
                 assertTrue("the hint slid in", there)
             }
 
-            onView(withId(R.id.catchdev_shake_hint)).perform(click())
+            CatchDev.presentReporter() // what a shake does
 
             waitUntilShown(tagged("catchdev.reporter.message"), 30_000)
             try {
@@ -192,7 +193,7 @@ class RealBackendTest {
                 throw AssertionError("the reporter opened without a screenshot of the host screen: the capture failed", error)
             }
             tag("catchdev.reporter.message")
-                .perform(click(), typeText("SDK e2e $run: opened from the Shake to Report hint"))
+                .perform(click(), typeText("SDK e2e $run: opened while the Shake to Report hint showed"))
             tag("catchdev.reporter.send").perform(click())
             waitUntilShown(withText("Report sent"), 90_000)
 

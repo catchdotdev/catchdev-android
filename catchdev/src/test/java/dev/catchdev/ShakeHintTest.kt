@@ -16,13 +16,14 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -35,6 +36,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -58,8 +60,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * The "Shake to Report" hint in an app: when it shows, when it doesn't, how it looks, and what a
- * tap on it does. The app's backend here answers the hint's config with [answer], and keeps every
+ * The "Shake to Report" hint in an app: when it shows, when it doesn't, how it looks, and that a
+ * tap on it is the app's, not the hint's. The app's backend here answers the hint's config with [answer], and keeps every
  * request for it in [asked].
  */
 @RunWith(RobolectricTestRunner::class)
@@ -86,6 +88,10 @@ class ShakeHintTest {
     private var now = 1_800_000_000_000
 
     private val day = 24 * 60 * 60 * 1_000L
+
+    private companion object {
+        const val OWN_WORDS = "Shake your phone to tell us what went wrong, any time at all"
+    }
 
     @Before
     fun setUp() {
@@ -271,7 +277,7 @@ class ShakeHintTest {
     fun aConfigThatCouldNotBeWrittenIsUsedAndNotFetchedAgain() {
         val file = ShakeHintStore.file(context)
         file.parentFile!!.mkdirs()
-        assertTrue(File(file.path + ".tmp").mkdirs()) // a directory where the file is first written: no write succeeds
+        assertTrue(file.parentFile!!.setWritable(false)) // nothing can be written beside the file: no write succeeds
         try {
             val hint = firstLaunchShowsTheHint()
             assertNull("nothing was written", ShakeHintStore(file).read().config)
@@ -285,7 +291,7 @@ class ShakeHintTest {
             }
             assertEquals("fetched once", 1, asked.size)
         } finally {
-            File(file.path + ".tmp").delete()
+            file.parentFile!!.setWritable(true)
         }
     }
 
@@ -298,7 +304,7 @@ class ShakeHintTest {
         val file = ShakeHintStore.file(context)
         val hint = firstLaunchShowsTheHint() // the config is kept
         assertNotNull(ShakeHintStore(file).read().config)
-        assertTrue(File(file.path + ".tmp").mkdirs()) // from here no write succeeds
+        assertTrue(file.parentFile!!.setWritable(false)) // from here no write succeeds
         try {
             pass(6_000)
             assertNull(hint.parent)
@@ -318,7 +324,7 @@ class ShakeHintTest {
             }
             assertEquals("hints in ten more screens, with an interval of seven days", 0, shown)
         } finally {
-            File(file.path + ".tmp").delete()
+            file.parentFile!!.setWritable(true)
         }
     }
 
@@ -389,13 +395,56 @@ class ShakeHintTest {
         assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
     }
 
-    /** Whoever taps it has seen it, however soon. */
+    /**
+     * The app shows a dialog as its screen resumes (a consent, a rating): the screen's window has
+     * not the focus, and nobody can read the hint behind the dialog. It does not show, nor count,
+     * until the dialog is gone; then it comes a second later.
+     */
     @Test
-    fun aHintThatWasTappedCountsAsShownAtOnce() {
+    fun whileTheScreensWindowHasNotTheFocusNoHintShowsNorCounts() {
+        phone.startSdk()
+        val screen = Robolectric.buildActivity(CafesActivity::class.java).setup() // resumed; a dialog has the focus
+        settle()
+        pass(10_000)
+        assertNull("no hint behind the dialog", hint())
+        assertFalse("nothing counted", countedAsShown())
+
+        screen.windowFocusChanged(true) // the dialog is gone
+        pass(900)
+        assertNull("a second after, not at once", hint())
+        pass(200)
+        assertNotNull("then the hint", hint())
+        pass(1_000)
+        assertTrue(countedAsShown())
+    }
+
+    /** A dialog over a hint that has not been up a second yet: it goes, uncounted, and comes back after the dialog. */
+    @Test
+    fun aHintADialogCameOverBeforeItCountedComesBackAfterIt() {
+        phone.startSdk()
+        val screen = Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
+        settle()
+        assertNotNull(hint())
+        screen.windowFocusChanged(false)
+        pass(2_000)
+        assertNull("gone under the dialog", hint())
+        assertFalse("not counted", countedAsShown())
+
+        screen.windowFocusChanged(true)
+        pass(1_100)
+        assertNotNull("back", hint())
+        pass(1_000)
+        assertTrue(countedAsShown())
+    }
+
+    /** A tap where it is is the app's: it counts nothing, and the hint stays its time. */
+    @Test
+    fun aTapWhereTheHintIsDoesNotCountItAsShown() {
         val hint = firstLaunchShowsTheHint()
-        hint.performClick()
+        tapTheMiddleOf(hint)
         CatchDev.shakeHint.awaitIdleForTesting()
-        assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+        assertNull(ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+        assertSame("still up", hint, hint())
     }
 
     /**
@@ -555,7 +604,7 @@ class ShakeHintTest {
     @Test
     fun whenTheOnlyScreenIsGoneAfterTheWaitNoReporterOpensAndTheNextRequestDoes() {
         phone.startSdk()
-        val only = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        val only = Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
         settle()
         assertNotNull(hint())
 
@@ -684,19 +733,6 @@ class ShakeHintTest {
     }
 
     @Test
-    fun aFailureAtTheTapStillOpensTheReporter() {
-        val hint = firstLaunchShowsTheHint()
-        val cafes = hint.context as CafesActivity
-        theClockFails()
-
-        hint.performClick()
-
-        assertNull(hint.parent)
-        pass(600)
-        assertNotNull("the reporter", shadowOf(cafes).nextStartedActivity)
-    }
-
-    @Test
     fun aFailureAsTheReporterOpensOverAHintStillOpensTheReporter() {
         val hint = firstLaunchShowsTheHint()
         val cafes = hint.context as CafesActivity
@@ -726,11 +762,11 @@ class ShakeHintTest {
     @Test
     fun aHintInAScreenBesideTheOneInFrontGoesWhenItsScreenLeaves() {
         phone.startSdk()
-        val first = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        val first = Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
         settle()
         val hint = checkNotNull(hint())
         assertSame(first.get(), hint.context)
-        val second = Robolectric.buildActivity(CafeActivity::class.java).setup() // beside it: the first is not paused
+        val second = Robolectric.buildActivity(CafeActivity::class.java).setup().windowFocusChanged(true) // beside it: the first is not paused
         assertSame(second.get(), phoneFront())
         assertNotNull("still up in the first", hint.parent)
 
@@ -748,10 +784,10 @@ class ShakeHintTest {
     @Test
     fun aScreenThatComesToTheFrontBesideAnotherWaitsItsOwnSecond() {
         phone.startSdk()
-        Robolectric.buildActivity(CafesActivity::class.java).setup()
+        Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
         CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
         pass(300)
-        val second = Robolectric.buildActivity(CafeActivity::class.java).setup() // beside it: the first is not paused
+        val second = Robolectric.buildActivity(CafeActivity::class.java).setup().windowFocusChanged(true) // beside it: the first is not paused
         assertSame(second.get(), phoneFront())
 
         pass(800) // the first's second is long over; this one has been in front for 800 ms
@@ -781,7 +817,7 @@ class ShakeHintTest {
         }
         try {
             phone.startSdk()
-            val cafes = Robolectric.buildActivity(CafesActivity::class.java).setup()
+            val cafes = Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
             CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
             pass(0)
             // The next look is held up in the background, having read that no hint was shown yet.
@@ -1109,7 +1145,7 @@ class ShakeHintTest {
             appearance = ReporterAppearance.AUTOMATIC,
             reporterOpen = false,
         )
-        val hint = ShakeHint({ settings }, {})
+        val hint = ShakeHint({ settings })
         hint.started(slowDisk)
         hint.refresh() // a thread of the hint's goes to find the file
         assertTrue(looking.await(10, TimeUnit.SECONDS))
@@ -1185,7 +1221,7 @@ class ShakeHintTest {
             appearance = ReporterAppearance.AUTOMATIC,
             reporterOpen = false,
         )
-        val hint = ShakeHint({ settings }, {})
+        val hint = ShakeHint({ settings })
 
         hint.started(watched)
         assertEquals("at start", emptyList<String>(), askedFrom.toList())
@@ -1280,7 +1316,7 @@ class ShakeHintTest {
     @Test
     fun aScreenDestroyedWithoutAPauseTakesItsHintAndIsNoLongerInFront() {
         phone.startSdk()
-        val screen = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        val screen = Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
         settle()
         val hint = checkNotNull(hint())
         assertSame(screen.get(), hint.context)
@@ -1769,7 +1805,9 @@ class ShakeHintTest {
 
         assertSame("the app's field has the focus still", field, screen.window.decorView.findFocus())
         assertFalse(hint.isFocused)
-        assertTrue("and a keyboard can reach it", hint.isFocusable)
+        assertFalse("and a keyboard can't reach it", hint.isFocusable)
+        assertNotSame("Tab from the field passes it by", hint, field.focusSearch(View.FOCUS_FORWARD))
+        assertNotSame("so does the D-pad", hint, field.focusSearch(View.FOCUS_DOWN))
         pass(6_000)
         assertSame(field, screen.window.decorView.findFocus())
     }
@@ -1777,16 +1815,18 @@ class ShakeHintTest {
     // MARK: - How it looks
 
     @Test
-    fun itIsOneButtonThatSaysShakeToReport() {
+    fun itIsOneNodeOfTextThatSaysShakeToReport() {
         val hint = firstLaunchShowsTheHint()
         val density = hint.resources.displayMetrics.density
 
         assertEquals(R.id.catchdev_shake_hint, hint.id)
         assertEquals("Shake to Report", hint.contentDescription)
-        assertEquals(Button::class.java.name, hint.accessibilityClassName)
-        assertTrue(hint.isClickable && hint.isFocusable)
-        assertFalse("it does not take the focus", hint.isFocused)
-        assertTrue("a touch target of 48 dp", hint.minimumHeight >= 48 * density)
+        assertEquals("read as text, not as a button", TextView::class.java.name, hint.accessibilityClassName)
+        assertTrue("in the accessibility tree", hint.isImportantForAccessibility)
+        assertFalse("not clickable", hint.isClickable || hint.isLongClickable)
+        assertFalse("not focusable", hint.isFocusable || hint.isFocusableInTouchMode)
+        assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, hint.descendantFocusability)
+        assertEquals("48 dp high", 48 * density, hint.minimumHeight.toFloat(), 1f)
 
         val text = hint.getChildAt(1) as TextView
         assertEquals("Shake to Report", text.text)
@@ -1864,20 +1904,67 @@ class ShakeHintTest {
         assertEquals(20 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
     }
 
+    @Test
+    fun aLabelTooLongForTheWindowEndsInAnEllipsis() {
+        val hint = firstLaunchShowsTheHint()
+        val text = hint.getChildAt(1) as TextView
+        assertEquals(1, text.maxLines)
+        assertEquals(TextUtils.TruncateAt.END, text.ellipsize)
+    }
+
+    /** A screen whose app gives the hint's string a text of its own, as an app's `strings.xml` does. */
+    class OwnWordsActivity : HostActivity() {
+        @Suppress("DEPRECATION")
+        override fun getResources(): Resources {
+            val real = super.getResources()
+            return object : Resources(real.assets, real.displayMetrics, real.configuration) {
+                override fun getText(id: Int): CharSequence =
+                    if (id == R.string.catchdev_shake_hint) OWN_WORDS else super.getText(id)
+            }
+        }
+    }
+
+    /**
+     * An app replaces the words by giving the string `catchdev_shake_hint` in its own resources:
+     * the hint says them, to the eye and to a screen reader.
+     */
+    @Test
+    fun theWordsAreTheStringTheAppGivesIt() {
+        phone.startSdk()
+        phone.open(OwnWordsActivity::class)
+        settle()
+        val hint = checkNotNull(hint())
+        assertEquals(OWN_WORDS, (hint.getChildAt(1) as TextView).text.toString())
+        assertEquals(OWN_WORDS, hint.contentDescription)
+    }
+
     // MARK: - A tap, and the screenshot
 
+    /**
+     * The hint is a notice. A tap where it is reaches the app's view under it, as if it were not
+     * there: here the last tab of a bottom bar, under the hint's middle. Nothing opens.
+     */
     @Test
-    fun aTapTakesItAwayAndOpensTheReporter() {
-        val hint = firstLaunchShowsTheHint()
-        val cafes = hint.context as CafesActivity
+    fun aTapOnTheHintReachesTheViewUnderItAndOpensNothing() {
+        var tabClicks = 0
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class, inOnCreate = {
+            // The whole screen, so whatever the hint's place, it is over this.
+            setContentView(View(this).apply { setOnClickListener { tabClicks++ } })
+        })
+        settle()
+        val hint = checkNotNull(hint()) { "no hint" }
+        pass(1_000) // slid in
 
-        hint.performClick()
-
-        assertNull("gone at the tap", hint())
-        assertNull(hint.parent)
+        tapTheMiddleOf(hint)
         pass(500)
-        val opened = checkNotNull(shadowOf(cafes).nextStartedActivity) { "the reporter did not open" }
-        assertEquals(ReporterActivity::class.java.name, opened.component!!.className)
+
+        assertEquals("the app's view took the tap", 1, tabClicks)
+        assertNull("no reporter", shadowOf(cafes).nextStartedActivity)
+        assertSame("the hint stays its time", hint, hint())
+        hint.performClick() // what an accessibility service's click would ask of it
+        pass(500)
+        assertNull("still no reporter", shadowOf(cafes).nextStartedActivity)
     }
 
     /**
@@ -1945,6 +2032,23 @@ class ShakeHintTest {
     private fun phoneFront() = CatchDev.shakeHint.frontForTesting()!!
 
     private fun hint(): ShakeHintView? = CatchDev.shakeHint.viewForTesting()
+
+    /** A finger down and up on the middle of [view], given to its window as Android gives it. */
+    private fun tapTheMiddleOf(view: View) {
+        val at = IntArray(2)
+        view.getLocationInWindow(at)
+        val x = at[0] + view.width / 2f
+        val y = at[1] + view.height / 2f
+        assertTrue("the hint has a size", view.width > 0 && view.height > 0)
+        val window = view.rootView
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            window.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
 
     /**
      * Let everything the hint has under way come to its end: the request for the config, the

@@ -58,3 +58,61 @@ object StrictThread {
         )
     }
 }
+
+/**
+ * A host app's screen with a bottom navigation bar of three tabs, above the system's navigation
+ * bar, as most apps have one: the hint's corner is over its last tab. Each tab counts its clicks.
+ * Test APK only.
+ */
+class BottomBarHostActivity : Activity() {
+    lateinit var tabs: List<android.widget.Button>
+        private set
+
+    /** Clicks on each tab, in order. Main thread. */
+    val clicks = IntArray(3)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val density = resources.displayMetrics.density
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            fitsSystemWindows = true // the bar sits above the system's navigation bar, also edge to edge
+            setBackgroundColor(CaptureHostActivity.HOST_COLOR)
+        }
+        root.addView(FrameLayout(this), android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val bar = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+        tabs = listOf("Cafés", "Map", "Favourites").mapIndexed { index, name ->
+            android.widget.Button(this).apply {
+                text = name
+                tag = "$TAB$index"
+                setOnClickListener { clicks[index]++ }
+            }
+        }
+        for (tab in tabs) bar.addView(tab, android.widget.LinearLayout.LayoutParams(0, (56 * density).toInt(), 1f))
+        root.addView(bar, android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        setContentView(root)
+    }
+
+    companion object {
+        const val TAB = "bottom-bar.tab."
+    }
+}
+
+/**
+ * A host app's screen that shows a dialog as it first resumes, as an app asks for consent or a
+ * rating: the dialog's window has the focus, and the screen's has not. Test APK only.
+ */
+class DialogOnResumeHostActivity : HintHostActivity() {
+    var dialog: android.app.Dialog? = null
+        private set
+
+    override fun onResume() {
+        super.onResume()
+        if (dialog != null) return
+        dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Rate CafeFinder")
+            .setMessage("Enjoying it?")
+            .setPositiveButton("Later", null)
+            .show()
+    }
+}

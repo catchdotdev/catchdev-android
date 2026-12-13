@@ -310,15 +310,37 @@ class ShakeHintConfigTest {
 
     @Test
     fun aWriteThatFailsSaysSo() {
-        file.parentFile!!.mkdirs()
-        assertTrue(File(file.path + ".tmp").mkdirs()) // a directory where the file is first written
+        val directory = file.parentFile!!
+        directory.mkdirs()
+        assertTrue(directory.setWritable(false)) // nothing new can be made beside the file
         try {
             assertFalse(ShakeHintStore(file).saveShown(5))
             assertFalse(ShakeHintStore(file).saveConfig(here, ShakeHintConfig(true), at = 1))
             assertNull(ShakeHintStore(file).read().lastShownAt)
         } finally {
-            File(file.path + ".tmp").delete()
+            directory.setWritable(true)
         }
+        assertEquals("and nothing is left beside it", listOf<String>(), directory.list()!!.toList())
+    }
+
+    /**
+     * Two processes of one app (a `:remote` service beside the app) may write the file at the same
+     * moment. Each writes beside it under a name of its own, so neither moves the other's half
+     * written file into place. Here the other process is half way through its write when this one
+     * writes: what it has written so far is where it left it.
+     */
+    @Test
+    fun aWriteLeavesAnotherProcesssHalfWrittenFileAlone() {
+        file.parentFile!!.mkdirs()
+        val theirs = File(file.path + ".tmp") // the name 0.2.5 wrote beside the file, in every process
+        theirs.writeText("{\"lastShownAt\":")
+
+        assertTrue(ShakeHintStore(file).saveShown(5))
+
+        assertEquals(5L, ShakeHintStore(file).read().lastShownAt)
+        assertEquals("the other writer's file, as it left it", "{\"lastShownAt\":", theirs.readText())
+        val beside = file.parentFile!!.list()!!.filter { it != file.name && it != theirs.name }
+        assertEquals("nothing of this write is left beside the file", listOf<String>(), beside)
     }
 
     // MARK: - Fetch again?

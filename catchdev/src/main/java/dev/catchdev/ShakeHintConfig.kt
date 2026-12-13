@@ -181,16 +181,27 @@ internal class ShakeHintStore(private val file: File) {
         return JSONObject()
     }
 
-    /** Whole or not at all: written beside the file, then moved over it. */
+    /**
+     * Whole or not at all: written beside the file, then moved over it. The file beside it has a
+     * name of its own for each write ([File.createTempFile] makes it, and no other writer gets
+     * it): two processes of the app can write at once, and one must not move the other's half
+     * written file into place, or write into it.
+     */
     private fun write(json: JSONObject): Boolean {
+        var temporary: File? = null
         try {
-            file.parentFile?.mkdirs()
-            val temporary = File(file.path + ".tmp")
+            val directory = file.parentFile ?: return false
+            directory.mkdirs()
+            temporary = File.createTempFile(file.name + ".", ".tmp", directory)
             temporary.writeText(json.toString())
             if (temporary.renameTo(file)) return true
-            temporary.delete()
         } catch (error: Throwable) {
             CatchDev.log("the shake hint's file could not be written (${error.javaClass.simpleName})")
+        }
+        try {
+            temporary?.delete()
+        } catch (error: Throwable) {
+            // Nothing to do about it: a file beside the hint's is never read.
         }
         return false
     }

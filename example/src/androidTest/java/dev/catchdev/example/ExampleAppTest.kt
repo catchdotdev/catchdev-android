@@ -211,42 +211,25 @@ class ExampleAppTest {
 
     /**
      * CafeFinder says nothing about the "Shake to Report" hint, so it has it as it comes: on a
-     * first launch the SDK asks the backend how the hint looks, and shows it. A tap on it opens the
-     * reporter, as a shake would.
-     *
-     * The hint stays four seconds. On a machine too busy to tap it in that time, the app is
-     * launched afresh, as on a device that has never shown the hint, and the tap is tried again.
+     * first launch the SDK asks the backend how the hint looks, and shows it. It is a notice: a tap
+     * on it goes to CafeFinder's own view under it, and no reporter opens.
      */
     @Test
-    fun onAFirstLaunchTheHintComesUpAndATapOnItOpensTheReporter() {
+    fun onAFirstLaunchTheHintComesUpAndATapOnItOpensNoReporter() {
         val server = startServer()
         try {
-            var opened = false
-            for (launch in 1..4) {
-                if (opened) break
-                // What the SDK keeps about the hint: without it, this is a first launch.
-                File(context.noBackupFilesDir, "catchdev/shake-hint.json").delete()
-                launchApp("test-key", server.url("/").toString()).use {
-                    val hint = withContentDescription("Shake to Report")
-                    if (!shownWithin(hint, 20_000)) return@use
-                    val deadline = SystemClock.uptimeMillis() + 5_000
-                    while (!opened && SystemClock.uptimeMillis() < deadline) {
-                        try {
-                            onView(hint).withFailureHandler(FailureHandler { error, _ -> throw error }).perform(click())
-                        } catch (error: Throwable) {
-                            // Still sliding in, or the reporter is opening over it: the look below tells.
-                        }
-                        opened = shownWithin(tagged("catchdev.reporter.message"), 2_000)
-                    }
-                    if (opened) {
-                        // The screen the hint was on is attached: only a screenshot has the pencil.
-                        tag("catchdev.reporter.attachment.edit.0").perform(scrollTo()).check(matches(isDisplayed()))
-                        tag("catchdev.reporter.cancel").perform(click())
-                        waitUntilShown(withText("Kiln Coffee"), 10_000)
-                    }
+            // What the SDK keeps about the hint: without it, this is a first launch.
+            File(context.noBackupFilesDir, "catchdev/shake-hint.json").delete()
+            launchApp("test-key", server.url("/").toString()).use {
+                val hint = withContentDescription("Shake to Report")
+                assertTrue("the hint came up", shownWithin(hint, 20_000))
+                try {
+                    onView(hint).withFailureHandler(FailureHandler { error, _ -> throw error }).perform(click())
+                } catch (error: Throwable) {
+                    // Gone before the tap on a busy machine: the tap went to the app all the same.
                 }
+                assertFalse("a tap on the hint opened the reporter", shownWithin(tagged("catchdev.reporter.message"), 3_000))
             }
-            assertTrue("the hint came up and a tap on it opened the reporter", opened)
 
             val asked = generateSequence { server.takeRequest(1, TimeUnit.SECONDS) }.filter { it.path == CONFIG }.toList()
             assertTrue("the SDK asked for the hint's config", asked.isNotEmpty())

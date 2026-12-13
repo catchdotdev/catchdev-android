@@ -9,13 +9,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,11 +30,15 @@ import kotlin.math.roundToInt
  * corner of the app's own window. Plain Views built in code, so it sits in any activity: a plain
  * one, an AppCompat one, or one whose content is Compose.
  *
- * It is one button to a screen reader. It takes touches only on itself, never takes the focus, and
- * needs no permission: it is a child of the activity's own root view.
+ * It is a notice, not a control. It takes no touch: every one goes through to the app's view under
+ * it, a bottom bar's last tab, say ([dispatchTouchEvent]). It is never focused, so a keyboard's Tab
+ * and a D-pad pass it by. A screen reader reads it as text. It needs no permission: it is a child
+ * of the activity's own root view.
  *
- * The capsule is [CAPSULE_HEIGHT_DP] high. The view is [TOUCH_HEIGHT_DP] high, so a finger has the
- * 48 dp Android asks for, and draws nothing in the difference.
+ * The capsule is [CAPSULE_HEIGHT_DP] high, drawn in the middle of a view [VIEW_HEIGHT_DP] high.
+ * The text can be replaced by the app: it is the string resource `catchdev_shake_hint`, which an
+ * app overrides by giving a string of the same name in its own resources. A text too long for the
+ * window ends in an ellipsis.
  */
 @SuppressLint("ViewConstructor")
 internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Boolean) : LinearLayout(context) {
@@ -53,18 +58,20 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         id = R.id.catchdev_shake_hint
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(TOUCH_HEIGHT_DP)
+        minimumHeight = dp(VIEW_HEIGHT_DP)
         val capsule = GradientDrawable().apply {
             setColor(capsuleColor)
             cornerRadius = cornerRadiusPx
         }
-        val band = dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
+        val band = dp(VIEW_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
         background = InsetDrawable(capsule, 0, band, 0, band)
         setPaddingRelative(dp(12), 0, dp(14), 0) // after the background, which sets a padding of its own
         elevation = dp(4).toFloat() // the shadow follows the capsule: an inset drawable's outline is its content's
-        isClickable = true
-        isFocusable = true
+        isClickable = false
+        isFocusable = false
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         contentDescription = label
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES // one node of text, its words
 
         icon.setImageResource(R.drawable.catchdev_ic_shake)
         icon.imageTintList = ColorStateList.valueOf(contentColor)
@@ -77,13 +84,19 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
     }
 
-    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+    /** Read as text, never as a button: it does nothing when pressed. */
+    override fun getAccessibilityClassName(): CharSequence = TextView::class.java.name
+
+    /** No touch is the hint's: false, so its parent hands each one to the view under it. */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean = false
 
     /** The window's root view while the hint is in it. */
     private var decor: FrameLayout? = null
@@ -144,7 +157,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         val (left, right, bottom) = keepClearOf(insets)
         val margin = dp(MARGIN_DP)
         // The view is taller than the capsule it draws: the margin is the capsule's.
-        val below = bottom + margin - dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
+        val below = bottom + margin - dp(VIEW_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
         if (params.leftMargin == left + margin && params.rightMargin == right + margin && params.bottomMargin == below) return
         params.setMargins(left + margin, 0, right + margin, below)
         if (parent != null) layoutParams = params // asks for a layout
@@ -220,7 +233,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
 
     companion object {
         const val CAPSULE_HEIGHT_DP = 40
-        const val TOUCH_HEIGHT_DP = 48
+        const val VIEW_HEIGHT_DP = 48
         const val MARGIN_DP = 16
         const val SLIDE_MS = 250L
 

@@ -28,10 +28,19 @@
             android:name="dev.catchdev.TranslucentHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- Screens for the "Shake to Report" hint's tests (ShakeHintOnDeviceTest): a whole one, and
-             one shown as a dialog. Test APK only. -->
+        <!-- Screens for the "Shake to Report" hint's tests (ShakeHintOnDeviceTest): a whole one, one
+             with a bottom bar, one that shows a dialog as it resumes, and one shown as a dialog.
+             Test APK only. -->
         <activity
             android:name="dev.catchdev.HintHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="dev.catchdev.BottomBarHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="dev.catchdev.DialogOnResumeHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity

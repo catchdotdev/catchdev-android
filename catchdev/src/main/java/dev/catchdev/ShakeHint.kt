@@ -19,22 +19,27 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Decides when the "Shake to Report" hint shows, and keeps its config fresh.
  *
- * **Shown** about a second after an activity of the app's comes to the front (or when the first
- * config arrives while one is there, if that is later), for about four seconds, when all of this
- * holds ([Conditions], and what [ShakeHintStore] keeps): the SDK is started; shake to report and
- * the hint are both on, and the device can be shaken; a config has been fetched for this key and
- * endpoint, and says `enabled`; the hint is due ([isDue]); the reporter is not open; and the
- * activity is a screen of the app's, not a dialog ([mayHost]).
+ * **A notice, never a control.** It takes no touch and no focus ([ShakeHintView]): a tap where it
+ * is reaches the app's view under it, and nothing opens the reporter from the hint.
  *
- * **Counted as shown** once it has been in place for [SEEN_MS], or was tapped. One that its screen
- * took away before that (a splash screen that moves on, a rotation) was seen by nobody: it stays
- * due and comes up on the next screen. After [MAX_ATTEMPTS] such hints there are no more in this
- * process.
+ * **Shown** about a second after an activity of the app's resumes (or when the first config arrives
+ * while one is there, if that is later), for about four seconds, when all of this holds
+ * ([Conditions], and what [ShakeHintStore] keeps): the SDK is started; shake to report and the hint
+ * are both on, and the device can be shaken; a config has been fetched for this key and endpoint,
+ * and says `enabled`; the hint is due ([isDue]); the reporter is not open; the activity is a screen
+ * of the app's, not a dialog ([mayHost]); and its window has the focus. A window without it has
+ * something over it, a dialog the app opened as the screen resumed (a consent, a rating): the hint
+ * waits, and comes a second after the window has the focus again ([waitForTheFocus]).
+ *
+ * **Counted as shown** once it has been in place for [SEEN_MS] with its window focused. One that
+ * its screen took away before that (a splash screen that moves on, a rotation), or that something
+ * came over, was seen by nobody: it stays due and comes up on the next screen, or once its window
+ * has the focus again. After [MAX_ATTEMPTS] such hints there are no more in this process.
  *
  * **The config** is fetched off the main thread, one request at a time, when there is none for
  * this key and endpoint or the one there is older than a day ([isStale]). It is asked for when
- * the app comes to the foreground, and at `start` when the app is there already; never in the
- * background, where no hint could show. After a request that failed, the same key and endpoint
+ * the app comes to the foreground (not at every screen), and at `start` when the app is there
+ * already; never in the background, where no hint could show. After a request that failed, the same key and endpoint
  * are not asked again in this process for [RETRY_MS], or for as long as the answer's
  * `retry-after` asks, up to a day: what was fetched before stays in use meanwhile.
  *
@@ -55,8 +60,6 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class ShakeHint(
     /** What the SDK is set to now, or null when no hint may show: not started, or switched off. */
     private val conditions: () -> Conditions?,
-    /** The hint was tapped. */
-    private val onTap: () -> Unit,
 ) {
     class Conditions(
         val configuration: Configuration,
@@ -128,14 +131,32 @@ internal class ShakeHint(
     /** How many hints have been counted as shown since `start`. */
     private var hintsCounted = 0
     private var pendingLook: Runnable? = null
-    private val seen = Runnable { guarded("counting it as shown") { if (view != null) countAsShown() } }
+    private val seen = Runnable {
+        guarded("counting it as shown") {
+            val shown = view ?: return@guarded
+            val activity = shown.context as? Activity
+            if (activity != null && activity.hasWindowFocus()) {
+                countAsShown()
+            } else {
+                // Something came over it before anyone could read it: it goes, uncounted, and
+                // comes back once the window has the focus again.
+                remove()
+                if (activity != null) waitForTheFocus(activity)
+            }
+        }
+    }
     private val hide = Runnable {
         guarded("hiding") {
             val shown = view ?: return@guarded
-            countAsShown() // it stayed its whole time, however short a test made that
+            // It stayed its whole time, however short a test made that: counted, unless it was
+            // covered meanwhile.
+            if ((shown.context as? Activity)?.hasWindowFocus() == true) countAsShown()
             shown.slideOut { guarded("hiding") { remove() } }
         }
     }
+
+    /** The window waited on to get the focus back, and the listener that waits. */
+    private var awaitingFocus: Pair<WeakReference<View>, ViewTreeObserver.OnWindowFocusChangeListener>? = null
     private var settling = false
 
     /** How many hints have been taken away. What was set going for an earlier one does nothing. */
@@ -233,12 +254,44 @@ internal class ShakeHint(
         if (front?.get() !== activity) return@guarded
         front = null
         dropPendingLook()
+        stopWaitingForTheFocus()
         remove()
     }
 
     private fun dropPendingLook() {
         pendingLook?.let(main::removeCallbacks)
         pendingLook = null
+    }
+
+    /**
+     * Main thread: [activity] is in front, and its window has not the focus: a dialog or the
+     * system's shade is over it, and nobody can read or reach the hint. Look again a second after
+     * the window gets the focus back.
+     */
+    private fun waitForTheFocus(activity: Activity) {
+        val decor = activity.window?.decorView ?: return
+        if (awaitingFocus?.first?.get() === decor) return
+        stopWaitingForTheFocus()
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            guarded("the window getting the focus") {
+                if (!focused || front?.get() !== activity) return@guarded
+                stopWaitingForTheFocus() // the observer's list is a copy while it calls: safe here
+                resumedAt = SystemClock.uptimeMillis() // a second from now, as from a screen just opened
+                lookSoon()
+            }
+        }
+        decor.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+        awaitingFocus = WeakReference(decor) to listener
+    }
+
+    private fun stopWaitingForTheFocus() {
+        val (window, listener) = awaitingFocus ?: return
+        awaitingFocus = null
+        try {
+            window.get()?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnWindowFocusChangeListener(listener)
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: ${error.javaClass.simpleName}")
+        }
     }
 
     /**
@@ -403,6 +456,7 @@ internal class ShakeHint(
         val activity = front?.get() ?: return
         val now = conditions() ?: return
         if (now.reporterOpen || !mayHost(activity)) return
+        if (!activity.hasWindowFocus()) return waitForTheFocus(activity)
         val countedBefore = hintsCounted
         inBackground {
             val store = store() ?: return@inBackground
@@ -426,22 +480,12 @@ internal class ShakeHint(
     private fun show(activity: Activity, config: ShakeHintConfig, countedBefore: Int) {
         val now = conditions() ?: return
         if (now.reporterOpen || view != null || front?.get() !== activity || !mayHost(activity)) return
+        if (!activity.hasWindowFocus()) return waitForTheFocus(activity)
         if (hintsCounted != countedBefore) return
         if (synchronized(lock) { attempts } >= MAX_ATTEMPTS) return
         var hint: ShakeHintView? = null
         try {
             hint = ShakeHintView(activity, config, ReporterColors.darkFor(activity, now.appearance))
-            hint.setOnClickListener {
-                guarded("its tap") {
-                    try {
-                        countAsShown()
-                    } finally {
-                        // Whatever became of the counting, a tap opens the reporter.
-                        remove() // out of the window before the reporter takes its picture of it
-                        onTap()
-                    }
-                }
-            }
             if (!hint.attach(activity)) return
             view = hint
             counted = false
@@ -577,6 +621,7 @@ internal class ShakeHint(
         hintsCounted = 0
         settling = false
         stopWatching()
+        stopWaitingForTheFocus()
         stale = null
         removals++
         waitingForItGone.clear()

@@ -5,11 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import android.os.StrictMode
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -54,8 +56,9 @@ import kotlin.math.abs
 
 /**
  * The "Shake to Report" hint on a device, over a host app's screen: it comes up once the backend
- * has answered with its config, in the corner, clear of the system bars; it goes by itself; a tap
- * opens the reporter; and the screenshot the reporter takes has no hint in it.
+ * has answered with its config, in the corner, clear of the system bars; it goes by itself; it
+ * takes no tap and no focus, which go to the app's views under it; it waits while a dialog is over
+ * its screen; and the screenshot the reporter takes has no hint in it.
  *
  * The backend is a MockWebServer on the device. The host screen is one solid colour
  * ([CaptureHostActivity]), so a pixel tells whether the hint is in a picture of it.
@@ -142,12 +145,12 @@ class ShakeHintOnDeviceTest {
                     assertEquals("16 dp from the end edge", decor.width - clear.right - margin, at.right.toFloat(), 2f)
                 }
                 assertTrue("in the bottom half", at.top > decor.height / 2)
-                assertTrue("a touch target of 48 dp", at.height() >= 48 * activity.resources.displayMetrics.density - 1)
+                assertTrue("48 dp high", at.height() >= 48 * activity.resources.displayMetrics.density - 1)
                 assertFalse("it did not take the focus", hint.isFocused)
                 assertEquals("Shake to Report", hint.contentDescription)
             }
 
-            // The screen under it still takes touches: the hint covers only itself.
+            // The screen around it still takes touches.
             val touched = CountDownLatch(1)
             scenario.onActivity { activity ->
                 activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0).setOnClickListener { touched.countDown() }
@@ -375,30 +378,115 @@ class ShakeHintOnDeviceTest {
     }
 
     /**
-     * The hint is in the app's own window, and the screenshot is a picture of that window. So a
-     * picture taken while the hint shows has the hint in it, which this test first makes sure of.
-     * Then a tap on the hint opens the reporter, and the screenshot there is of the screen alone.
+     * The hint is a notice, and takes no touch: an app's bottom bar is under it, and a tap on its
+     * last tab, at the tab's middle, where the hint is, reaches the tab. No reporter opens. 0.2.5
+     * took that tap and opened the reporter (a reviewer's test: "tab clicks=0 reporters opened=1").
      */
     @Test
-    fun aTapOpensTheReporterAndItsScreenshotHasNoHintInIt() {
-        CatchDev.shakeHint.visibleMs = 120_000 // long enough to tap it on a slow device
-        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
-            val hint = awaitHint(scenario)
-            awaitSlidIn(scenario, hint)
-            val (place, window) = placeAndWindow(scenario, hint)
+    fun aTapOnTheBottomBarsLastTabUnderTheHintReachesTheTabAndOpensNoReporter() {
+        CatchDev.shakeHint.visibleMs = 120_000 // long enough to tap on a slow device
+        val reporters = countReporters()
+        try {
+            ActivityScenario.launch(BottomBarHostActivity::class.java).use { scenario ->
+                val hint = awaitHint(scenario)
+                awaitSlidIn(scenario, hint)
+                scenario.onActivity { activity ->
+                    val last = activity.tabs.last()
+                    val tab = IntArray(2).also(last::getLocationInWindow)
+                    val middle = Point(tab[0] + last.width / 2, tab[1] + last.height / 2)
+                    val at = IntArray(2).also(hint::getLocationInWindow)
+                    val covers = Rect(at[0], at[1], at[0] + hint.width, at[1] + hint.height)
+                    assertTrue("the hint ($covers) is over the last tab's middle ($middle)", covers.contains(middle.x, middle.y))
+                }
 
-            val withHint = captureNow(scenario)
-            assertFalse(
-                "a picture of the window taken now shows the hint where it is ($place)",
-                sameColour(withHint.pixelAt(place, window), CaptureHostActivity.HOST_COLOR),
-            )
+                tag("${BottomBarHostActivity.TAB}2").perform(click()) // a touch at the tab's middle, through the window
 
-            onView(withId(R.id.catchdev_shake_hint)).perform(click())
-
-            assertTheReportersScreenshotIsOfTheScreenAlone(place, window)
-            assertNull("the hint left the window", hint.parent)
-            tag("catchdev.reporter.cancel").perform(click())
+                var clicks = intArrayOf()
+                scenario.onActivity { clicks = it.clicks.copyOf() }
+                SystemClock.sleep(1_500) // a reporter that was opened would be on its way by now
+                assertEquals("tab clicks=${clicks.toList()} reporters opened=${reporters.get()}", listOf(0, 0, 1), clicks.toList())
+                assertEquals("reporters opened", 0, reporters.get())
+                assertNotNull("the hint stays its time", hint.parent)
+            }
+        } finally {
+            reporters.stop()
         }
+    }
+
+    /** A keyboard's Tab and a D-pad go from tab to tab, and never to the hint. */
+    @Test
+    fun theKeyboardsTabPassesTheHintBy() {
+        CatchDev.shakeHint.visibleMs = 120_000
+        val reporters = countReporters()
+        try {
+            ActivityScenario.launch(BottomBarHostActivity::class.java).use { scenario ->
+                val hint = awaitHint(scenario)
+                awaitSlidIn(scenario, hint)
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                instrumentation.setInTouchMode(false)
+                scenario.onActivity { it.tabs.first().requestFocus() }
+                val focused = ArrayList<String>()
+                repeat(8) { press ->
+                    instrumentation.sendKeyDownUpSync(if (press % 2 == 0) KeyEvent.KEYCODE_TAB else KeyEvent.KEYCODE_DPAD_RIGHT)
+                    instrumentation.waitForIdleSync()
+                    scenario.onActivity { activity ->
+                        val now = activity.currentFocus
+                        focused += now?.tag?.toString() ?: now?.javaClass?.simpleName ?: "nothing"
+                        assertFalse("the hint was focused after $focused", hint.isFocused || now === hint)
+                    }
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                SystemClock.sleep(1_500)
+                assertEquals("reporters opened after Enter on $focused", 0, reporters.get())
+                assertTrue("Tab reached the tabs: $focused", focused.any { it.startsWith(BottomBarHostActivity.TAB) })
+            }
+        } finally {
+            reporters.stop()
+        }
+    }
+
+    /**
+     * The app shows a dialog as its screen resumes, a consent or a rating: nobody can read the hint
+     * behind it, so it neither shows nor counts. Once the dialog is gone, it comes, and counts.
+     * 0.2.5 showed it behind the dialog and counted it, so it was not due again for seven days.
+     */
+    @Test
+    fun aDialogShownAsTheScreenResumesHoldsTheHintBackUntilItIsGone() {
+        ActivityScenario.launch(DialogOnResumeHostActivity::class.java).use { scenario ->
+            scenario.onActivity { assertTrue("the dialog is up", it.dialog?.isShowing == true) }
+            awaitTheRequest()
+            assertNoHintComesUp(scenario)
+            assertNull("not counted as shown", lastShownAt())
+
+            scenario.onActivity { it.dialog!!.dismiss() }
+
+            awaitHint(scenario)
+            awaitCountedAsShown()
+        }
+    }
+
+    /** Counts the reporters that open, until [stop]. */
+    private class Reporters(private val app: android.app.Application) : android.app.Application.ActivityLifecycleCallbacks {
+        private val opened = AtomicInteger()
+        fun get() = opened.get()
+        fun stop() = app.unregisterActivityLifecycleCallbacks(this)
+        override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) {
+            if (activity is ReporterActivity) {
+                opened.incrementAndGet()
+                activity.finish()
+            }
+        }
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
+
+    private fun countReporters(): Reporters {
+        val app = context as android.app.Application
+        return Reporters(app).also(app::registerActivityLifecycleCallbacks)
     }
 
     /** The same for a shake, or the app's own button, while the hint shows. */
