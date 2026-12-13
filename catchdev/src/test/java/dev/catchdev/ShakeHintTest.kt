@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -656,13 +657,18 @@ class ShakeHintTest {
         try {
             phone.startSdk()
             val cafes = phone.open(CafesActivity::class)
-            CatchDev.shakeHint.awaitIdleForTesting()
-            pass(0)
-            CatchDev.shakeHint.awaitIdleForTesting()
-            pass(1_100)
-            CatchDev.shakeHint.awaitIdleForTesting() // what is kept was read: the hint is shown next
-            theClockFails()
-            pass(1_000) // it comes up, slides in, and its time is up: counting it fails
+            pass(0) // the config is there
+            // The clock fails on the main thread, where a hint is counted, and not where what is kept is looked at.
+            CatchDev.shakeHint.clock = { if (Looper.myLooper() == Looper.getMainLooper()) throw IllegalStateException("the clock failed") else now }
+            var cameUp = false
+            (cafes.window.decorView as ViewGroup).setOnHierarchyChangeListener(object : ViewGroup.OnHierarchyChangeListener {
+                override fun onChildViewAdded(parent: View?, child: View?) {
+                    if (child is ShakeHintView) cameUp = true
+                }
+                override fun onChildViewRemoved(parent: View?, child: View?) {}
+            })
+            pass(2_000) // it comes up, slides in, and its time is up: counting it fails
+            assertTrue("a hint came up", cameUp)
 
             assertNull(hint())
             assertNull(cafes.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
@@ -1028,7 +1034,7 @@ class ShakeHintTest {
         }
         phone.startSdk()
         phone.open(CafesActivity::class)
-        pass(12_000) // twelve seconds on the screen, and no answer yet
+        passWithItsWorkHeld(12_000) // twelve seconds on the screen, and no answer yet
         assertNull(hint())
 
         arrive.countDown()
@@ -1050,7 +1056,7 @@ class ShakeHintTest {
         }
         phone.startSdk()
         val cafes = phone.open(CafesActivity::class)
-        pass(5_000)
+        passWithItsWorkHeld(5_000)
         phone.open(CafeActivity::class)
         arrive.countDown()
         CatchDev.shakeHint.awaitIdleForTesting()
@@ -1109,6 +1115,32 @@ class ShakeHintTest {
         phone.startSdk(key = "ck_another_key")
         CatchDev.shakeHint.awaitIdleForTesting()
 
+        assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
+    }
+
+    /**
+     * The same, with the app gone from the screen by the time the first key's answer is in: the
+     * other key's config is not asked for from the background. It is when the app is back.
+     */
+    @Test
+    fun anotherKeysConfigIsNotAskedForOnceTheAppHasLeftTheScreen() {
+        val arrive = CountDownLatch(1)
+        answer = {
+            arrive.await(20, TimeUnit.SECONDS)
+            config(""""enabled":true""")
+        }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        while (asked.isEmpty()) Thread.sleep(5) // the first key's request is with the backend
+
+        phone.goHomeAndComeBack {
+            phone.startSdk(key = "ck_another_key") // in the background, as a push message's receiver might
+            arrive.countDown()
+            CatchDev.shakeHint.awaitIdleForTesting()
+            pass(0)
+            assertEquals("asked for in the background", listOf("ck_test_key"), asked.map { it.getHeader("x-access-token") })
+        }
+        settle()
         assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
     }
 
@@ -1408,18 +1440,39 @@ class ShakeHintTest {
 
     // MARK: - Where it is, and when it leaves
 
+    /** A hint that was there for its second was seen: it leaves with its screen, and none comes on the next. */
     @Test
-    fun itLeavesWithItsScreen() {
+    fun aHintThatWasSeenLeavesWithItsScreenAndDoesNotFollowToTheNext() {
         val hint = firstLaunchShowsTheHint()
         val cafes = hint.context
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS) // slid in, and in place for a second
+        assertSame("still up", hint, hint())
+        assertTrue(countedAsShown())
 
         phone.open(CafeActivity::class) // the first screen is paused, then stopped
 
         assertNull(hint())
         assertNull("out of the window of the screen that left", hint.parent)
+        settle() // the next screen's look at what is kept
+        assertNull("it does not follow to the next screen, within the interval", hint())
         pass(10_000)
-        assertNull("and it does not follow to the next screen, within the interval", hint())
+        assertNull(hint())
         assertTrue(cafes is CafesActivity)
+    }
+
+    /** A hint whose screen left before that second was seen by nobody: it leaves too, and comes up on the next screen. */
+    @Test
+    fun aHintCutShortLeavesWithItsScreenAndComesUpOnTheNext() {
+        val hint = firstLaunchShowsTheHint()
+        assertFalse("not in place for its second yet", countedAsShown())
+
+        val cafe = phone.open(CafeActivity::class)
+
+        assertNull(hint())
+        assertNull("out of the window of the screen that left", hint.parent)
+        settle()
+        val next = checkNotNull(hint()) { "no hint on the next screen" }
+        assertSame(cafe, next.context)
     }
 
     @Test
@@ -1672,6 +1725,12 @@ class ShakeHintTest {
         return checkNotNull(hint()) { "no hint on the first launch" }
     }
 
+    /** Whether a hint has counted as shown: it is written down when it has. */
+    private fun countedAsShown(): Boolean {
+        CatchDev.shakeHint.awaitIdleForTesting()
+        return ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt != null
+    }
+
     private fun phoneFront() = CatchDev.shakeHint.frontForTesting()!!
 
     private fun hint(): ShakeHintView? = CatchDev.shakeHint.viewForTesting()
@@ -1690,6 +1749,38 @@ class ShakeHintTest {
         pass(0)
     }
 
-    /** Let [ms] of the phone's time pass on the main thread. */
-    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+    /**
+     * Let [ms] of the phone's time pass on the main thread, with the hint's background threads
+     * kept in step: the clock stops at each thing that is due, that is run, and what it started in
+     * the background is waited for, with what that posted back, before the clock moves on.
+     *
+     * Robolectric's own `idleFor` moves the clock to the end first and runs what is due then, and
+     * waits for no other thread. A hint that a look in the background asks for was then shown, or
+     * was not yet, as the two threads happened to run: a test that passed on a quiet machine
+     * failed on a busy one.
+     */
+    private fun pass(ms: Long) {
+        val main = shadowOf(Looper.getMainLooper())
+        val end = SystemClock.uptimeMillis() + ms
+        while (true) {
+            do {
+                CatchDev.shakeHint.awaitIdleForTesting()
+                main.idle()
+            } while (!CatchDev.shakeHint.isIdleForTesting())
+            val now = SystemClock.uptimeMillis()
+            val next = main.nextScheduledTaskTime.toMillis()
+            // Nothing more is due in time; or what is due can't run (a window waiting for its frame holds it back).
+            if (now >= end || next == 0L || next > end || next <= now) break
+            main.idleFor(next - now, TimeUnit.MILLISECONDS)
+        }
+        val left = end - SystemClock.uptimeMillis()
+        if (left > 0) passWithItsWorkHeld(left)
+        do {
+            CatchDev.shakeHint.awaitIdleForTesting()
+            main.idle()
+        } while (!CatchDev.shakeHint.isIdleForTesting())
+    }
+
+    /** As [pass], for a test that is holding the hint's background work up: nothing is waited for. */
+    private fun passWithItsWorkHeld(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
 }

@@ -64,6 +64,8 @@ internal class ShakeHint(
         val appearance: ReporterAppearance,
         /** The reporter is open, or on its way. */
         val reporterOpen: Boolean,
+        /** One of the app's screens is started: the app is on screen. */
+        val onScreen: Boolean = true,
     )
 
     /** A request for a config that failed at [at]: the same one is not made again for [waitMs]. */
@@ -196,9 +198,11 @@ internal class ShakeHint(
                     synchronized(lock) { refreshing = false }
                 }
                 // `start` switched to another key or endpoint meanwhile: that one has had no turn.
+                // It gets one now while the app is on screen. An app that has left the screen
+                // meanwhile asks when it is back: nothing is asked for in the background.
                 val current = conditions()
                 if (current != null && current.configuration.destination != destination) {
-                    refresh()
+                    if (current.onScreen) refresh()
                 } else {
                     main.post { guarded("looking") { lookSoon() } }
                 }
@@ -534,6 +538,9 @@ internal class ShakeHint(
         while (busy.get() > 0 && System.nanoTime() < deadline) Thread.sleep(5)
         check(busy.get() == 0) { "the shake hint's background work did not finish" }
     }
+
+    /** Test hook: whether no background work is under way. */
+    fun isIdleForTesting(): Boolean = busy.get() == 0
 
     /** Test hook: as in a new process, before `start`. The file stays. On the main thread. */
     fun forgetForTesting() {

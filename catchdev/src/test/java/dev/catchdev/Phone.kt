@@ -42,6 +42,9 @@ class Phone : ExternalResource() {
 
     override fun before() {
         server = MockWebServer().apply { start() }
+        // What the test before left under way on the hint's threads is over before this one starts:
+        // run on into this test, it asked this test's backend.
+        CatchDev.shakeHint.awaitIdleForTesting()
         CatchDev.stopForTesting()
         // `CatchDev` hooks into its application once per process, and in this JVM an earlier test's
         // `start` may have hooked it into one that is gone.
@@ -57,6 +60,7 @@ class Phone : ExternalResource() {
         CatchDev.isAutomaticBreadcrumbsEnabled = true
         CatchDev.reset()
         CatchDev.stopForTesting()
+        CatchDev.shakeHint.awaitIdleForTesting()
         runCatching { server.shutdown() }
     }
 

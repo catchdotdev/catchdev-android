@@ -1047,7 +1047,13 @@ object CatchDev {
         if (current == null || !shakeEnabled || !shakeHintEnabled || !canFeelAShake) {
             null
         } else {
-            ShakeHint.Conditions(current, shakeHintInterval, appearance, reporterOpen = presenting || reporterAlive)
+            ShakeHint.Conditions(
+                current,
+                shakeHintInterval,
+                appearance,
+                reporterOpen = presenting || reporterAlive,
+                onScreen = startedActivities > 0,
+            )
         }
     }
 
