@@ -83,4 +83,17 @@ jobs:
           arch: x86_64
           # The library's own tests, then the example app's: the SDK used from an app,
           # in a build R8 has shrunk the way a customer's release build is.
-          script: ./gradlew :catchdev:connectedCheck :example:connectedMinifiedAndroidTest
+          # The device's log is kept beside the tests: a failure whose cause is another window
+          # (a dialog of the system's) or another process shows nowhere else.
+          script: adb logcat -v threadtime > logcat.txt 2>&1 < /dev/null & ./gradlew :catchdev:connectedCheck :example:connectedMinifiedAndroidTest
+      - name: Keep the device's log and the test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instrumented-api-${{ matrix.api-level }}
+          path: |
+            logcat.txt
+            catchdev/build/reports/androidTests
+            example/build/reports/androidTests
+          if-no-files-found: ignore
+          retention-days: 7

@@ -13,6 +13,7 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,6 +24,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 @RunWith(AndroidJUnit4::class)
 class ReporterLatchOnDeviceTest {
+    @get:Rule
+    val whatHadTheFocus = WhatHadTheFocus()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val app = context.applicationContext as Application
     private val reporters = CopyOnWriteArrayList<Activity>()

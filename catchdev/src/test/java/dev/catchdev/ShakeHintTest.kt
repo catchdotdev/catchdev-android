@@ -52,6 +52,8 @@ import java.io.File
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -737,6 +739,123 @@ class ShakeHintTest {
         assertNull(hint.parent)
         assertNull(hint())
         assertSame("the second is in front still", second.get(), phoneFront())
+    }
+
+    /**
+     * With two of the app's screens side by side, the second comes to the front while the look
+     * for the first is still waiting. Its second is counted from when it came to the front.
+     */
+    @Test
+    fun aScreenThatComesToTheFrontBesideAnotherWaitsItsOwnSecond() {
+        phone.startSdk()
+        Robolectric.buildActivity(CafesActivity::class.java).setup()
+        CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
+        pass(300)
+        val second = Robolectric.buildActivity(CafeActivity::class.java).setup() // beside it: the first is not paused
+        assertSame(second.get(), phoneFront())
+
+        pass(800) // the first's second is long over; this one has been in front for 800 ms
+
+        assertNull("no hint before the screen in front has been there a second", hint())
+        pass(300)
+        assertSame(second.get(), hint()!!.context)
+    }
+
+    /**
+     * Reading the hint's file can take long on a slow disk. A hint that was shown and seen while
+     * one look was reading it is the hint of this interval: that look shows no second one.
+     */
+    @Test
+    fun aLookThatTookSoLongThatAHintWasSeenMeanwhileShowsNoSecondOne() {
+        val main = shadowOf(Looper.getMainLooper())
+        val reading = CountDownLatch(1)
+        val read = CountDownLatch(1)
+        val slow = AtomicBoolean(false)
+        fun until(what: String, condition: () -> Boolean) {
+            val end = System.nanoTime() + 20_000_000_000
+            while (!condition()) {
+                check(System.nanoTime() < end) { what }
+                main.idle()
+                Thread.sleep(5)
+            }
+        }
+        try {
+            phone.startSdk()
+            val cafes = Robolectric.buildActivity(CafesActivity::class.java).setup()
+            CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
+            pass(0)
+            // The next look is held up in the background, having read that no hint was shown yet.
+            CatchDev.shakeHint.clock = {
+                if (Looper.myLooper() != Looper.getMainLooper() && slow.compareAndSet(true, false)) {
+                    reading.countDown()
+                    read.await(30, TimeUnit.SECONDS)
+                }
+                now
+            }
+            slow.set(true)
+            passWithItsWorkHeld(1_000)
+            assertTrue("the first look is reading", reading.await(10, TimeUnit.SECONDS))
+
+            // The screen leaves the front and is back: another look, a second later, and its hint.
+            cafes.pause().resume()
+            passWithItsWorkHeld(1_000)
+            until("the second look's hint") { hint() != null }
+            passWithItsWorkHeld(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS)
+            until("it counts as shown") { ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt != null }
+            passWithItsWorkHeld(60_000)
+            until("it has gone by itself") { hint() == null }
+            assertSame("the same screen is in front", cafes.get(), phoneFront())
+
+            read.countDown() // and now the first look has read the file
+            CatchDev.shakeHint.awaitIdleForTesting()
+            pass(0)
+
+            assertNull("a second hint in the same interval", hint())
+        } finally {
+            read.countDown()
+        }
+    }
+
+    /** While a hint shows there is nothing to look for: the file is not read for a second one. */
+    @Test
+    fun whileAHintShowsNoOtherIsLookedFor() {
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class)
+        CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
+        pass(0)
+        passWithItsWorkHeld(1_000) // the look reads the file
+        CatchDev.shakeHint.resumed(cafes) // and before its hint is up, the screen is said to be in front once more
+        CatchDev.shakeHint.awaitIdleForTesting()
+        pass(0)
+        checkNotNull(hint()) { "no hint" }
+        val readInTheBackground = AtomicInteger()
+        CatchDev.shakeHint.clock = {
+            if (Looper.myLooper() != Looper.getMainLooper()) readInTheBackground.incrementAndGet()
+            now
+        }
+
+        pass(900) // the look that the screen coming to the front arranged, with the hint up and not yet counted
+
+        assertNotNull(hint())
+        assertEquals("looks at the file while the hint shows", 0, readInTheBackground.get())
+    }
+
+    /** The test hook that makes the hint as in a new process takes a look that was waiting with it. */
+    @Test
+    fun forgettingForATestCallsOffTheLookThatWasWaiting() {
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class)
+        CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
+        pass(500)
+
+        CatchDev.shakeHint.forgetForTesting()
+        CatchDev.shakeHint.started(context)
+        CatchDev.shakeHint.resumed(cafes)
+        pass(700) // the look from before would be now
+
+        assertNull("a hint from a look that was called off", hint())
+        pass(400)
+        assertNotNull(hint())
     }
 
     /**

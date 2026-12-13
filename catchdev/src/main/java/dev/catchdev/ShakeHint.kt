@@ -124,6 +124,9 @@ internal class ShakeHint(
 
     /** Whether [view] has been counted as shown. */
     private var counted = false
+
+    /** How many hints have been counted as shown since `start`. */
+    private var hintsCounted = 0
     private var pendingLook: Runnable? = null
     private val seen = Runnable { guarded("counting it as shown") { if (view != null) countAsShown() } }
     private val hide = Runnable {
@@ -215,6 +218,9 @@ internal class ShakeHint(
 
     /** Main thread: [activity], one of the app's, came to the front. */
     fun resumed(activity: Activity) = guarded("a screen coming to the front") {
+        // With two of the app's screens side by side, a look may be waiting for the other one.
+        // This screen's second is its own.
+        if (front?.get() !== activity) dropPendingLook()
         front = WeakReference(activity)
         resumedAt = SystemClock.uptimeMillis()
         lookSoon()
@@ -226,9 +232,13 @@ internal class ShakeHint(
         if (view?.context === activity) remove()
         if (front?.get() !== activity) return@guarded
         front = null
+        dropPendingLook()
+        remove()
+    }
+
+    private fun dropPendingLook() {
         pendingLook?.let(main::removeCallbacks)
         pendingLook = null
-        remove()
     }
 
     /**
@@ -389,9 +399,11 @@ internal class ShakeHint(
     }
 
     private fun look() {
+        if (view != null) return // one hint at a time, and the one that shows is not looked past
         val activity = front?.get() ?: return
         val now = conditions() ?: return
         if (now.reporterOpen || !mayHost(activity)) return
+        val countedBefore = hintsCounted
         inBackground {
             val store = store() ?: return@inBackground
             val saved = known(store)
@@ -401,15 +413,20 @@ internal class ShakeHint(
                 tried < MAX_ATTEMPTS &&
                 isDue(saved.lastShownAt, clock(), now.intervalDays, shownBefore)
             ) {
-                main.post { guarded("showing") { show(activity, config) } }
+                main.post { guarded("showing") { show(activity, config, countedBefore) } }
             }
         }
     }
 
-    /** Main thread. Things may have changed since [look] read the file: look again at what is in memory. */
-    private fun show(activity: Activity, config: ShakeHintConfig) {
+    /**
+     * Main thread. Things may have changed since [look] read the file: look again at what is in
+     * memory. A hint counted as shown meanwhile ([countedBefore] is how many had been when the
+     * look began) is one of them: this one is no longer due.
+     */
+    private fun show(activity: Activity, config: ShakeHintConfig, countedBefore: Int) {
         val now = conditions() ?: return
         if (now.reporterOpen || view != null || front?.get() !== activity || !mayHost(activity)) return
+        if (hintsCounted != countedBefore) return
         if (synchronized(lock) { attempts } >= MAX_ATTEMPTS) return
         var hint: ShakeHintView? = null
         try {
@@ -449,6 +466,7 @@ internal class ShakeHint(
     private fun countAsShown() {
         if (counted) return
         counted = true
+        hintsCounted++
         val at = clock()
         synchronized(lock) {
             shownThisProcess = true
@@ -555,7 +573,8 @@ internal class ShakeHint(
     fun forgetForTesting() {
         front = null
         view = null
-        pendingLook = null
+        dropPendingLook()
+        hintsCounted = 0
         settling = false
         stopWatching()
         stale = null

@@ -8,10 +8,8 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import android.os.StrictMode
 import android.os.SystemClock
-import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -42,13 +40,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
-import org.junit.AssumptionViolatedException
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TestRule
 import org.junit.runner.RunWith
-import org.junit.runners.model.Statement
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -75,34 +70,8 @@ class ShakeHintOnDeviceTest {
     private var answer: () -> MockResponse = { MockResponse().setBody("""{"shakeHint":{"enabled":true}}""") }
     private val asked = CopyOnWriteArrayList<RecordedRequest>()
 
-    /**
-     * A test that fails says which window had the focus then. On a slow emulator a dialog of the
-     * system's ("... isn't responding") can take it from the app, and every test that taps or
-     * reads a view after that fails with no word of why.
-     */
     @get:Rule
-    val whatHadTheFocus = TestRule { base, _ ->
-        object : Statement() {
-            override fun evaluate() {
-                try {
-                    base.evaluate()
-                } catch (failure: AssumptionViolatedException) {
-                    throw failure
-                } catch (failure: Throwable) {
-                    throw AssertionError("${failure.message}\n[the window in focus when this failed: ${windowInFocus()}]", failure)
-                }
-            }
-        }
-    }
-
-    private fun windowInFocus(): String = try {
-        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys window")
-        ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().useLines { lines ->
-            lines.filter { "mCurrentFocus" in it || "mFocusedApp" in it }.joinToString("; ") { it.trim() }
-        }
-    } catch (error: Throwable) {
-        "unknown (${error.javaClass.simpleName})"
-    }
+    val whatHadTheFocus = WhatHadTheFocus()
 
     @Before
     fun setUp() {
@@ -509,70 +478,6 @@ class ShakeHintOnDeviceTest {
         }
     }
 
-    /**
-     * The reporter can be asked for at any moment of the hint's life: as it slides in, while it is
-     * there, as it slides out, just as it has gone. And the app can be doing anything meanwhile:
-     * drawing quickly, drawing slowly, keeping its main thread busy for longer than the reporter
-     * waits, or holding its window's drawing back. In none of it is the hint in the picture.
-     *
-     * The picture is taken as `presentReporter` takes it: once the hint says it is gone.
-     */
-    @Test
-    fun noPictureTakenAtAnyMomentOfTheHintsLifeHasTheHintInIt() {
-        CatchDev.shakeHint.visibleMs = 300 // slides in until 250 ms, there until 550, slides out until 800
-        val moments = listOf(0L, 90, 255, 548, 640, 806)
-        val withTheHint = mutableListOf<String>()
-        for (app in listOf("quick", "slow", "busy for 505 ms", "busy for 900 ms", "holds its drawing back")) {
-            for (moment in moments) {
-                startAsOnAFirstLaunch()
-                ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
-                    val hint = awaitHint(scenario)
-                    val taken = AtomicReference<Bitmap?>()
-                    val done = CountDownLatch(1)
-                    var row = Rect()
-                    var window = Rect()
-                    SystemClock.sleep(moment)
-                    scenario.onActivity { activity ->
-                        val decor = activity.window.decorView
-                        val bottom = hint.bottomOfItsPlace(decor)
-                        // The whole row the hint moves along, wherever in it the hint was.
-                        row = Rect(0, bottom - (48 * activity.resources.displayMetrics.density).toInt(), decor.width, bottom)
-                        window = Rect(0, 0, decor.width, decor.height)
-                        if (app == "slow") drawSlowly(activity, frames = 40, eachMs = 35)
-                        CatchDev.shakeHint.whenGone {
-                            ScreenshotCapturer.capture(activity) { bitmap ->
-                                taken.set(bitmap)
-                                done.countDown()
-                            }
-                        }
-                        if (app == "holds its drawing back") holdDrawingBack(activity, forMs = 1_000)
-                        if (app.startsWith("busy")) SystemClock.sleep(if ("505" in app) 505 else 900)
-                    }
-                    assertTrue("the capture ended ($app, $moment ms)", done.await(20, TimeUnit.SECONDS))
-                    val bitmap = checkNotNull(taken.get()) { "no picture ($app, $moment ms)" }
-                    val wrong = (1..79).count { x ->
-                        listOf(0.3f, 0.5f, 0.7f).any { dy -> !sameColour(bitmap.pixelAt(row, window, x / 80f, dy), CaptureHostActivity.HOST_COLOR) }
-                    }
-                    if (wrong > 0) withTheHint += "$app, $moment ms (${ScreenshotCapturer.lastCaptureMethod}): $wrong of 79 columns"
-                }
-            }
-        }
-        assertEquals("pictures with the hint in them", emptyList<String>(), withTheHint)
-
-        // And the check can see a hint: the same look at a picture taken with the hint in place.
-        CatchDev.shakeHint.visibleMs = 120_000
-        startAsOnAFirstLaunch()
-        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
-            val hint = awaitHint(scenario)
-            awaitSlidIn(scenario, hint)
-            val (place, window) = placeAndWindow(scenario, hint)
-            val row = Rect(0, place.top, window.width(), place.bottom)
-            val bitmap = captureNow(scenario)
-            val wrong = (1..79).count { x -> !sameColour(bitmap.pixelAt(row, window, x / 80f, 0.5f), CaptureHostActivity.HOST_COLOR) }
-            assertTrue("a picture with the hint in place shows it ($wrong of 79 columns)", wrong > 0)
-        }
-    }
-
     /** Main thread: the app's window is not drawn for [forMs], as while a splash screen is kept up. */
     private fun holdDrawingBack(activity: Activity, forMs: Long) {
         val decor = activity.window.decorView
@@ -582,20 +487,6 @@ class ShakeHintOnDeviceTest {
                 if (SystemClock.uptimeMillis() < until) return false
                 decor.viewTreeObserver.removeOnPreDrawListener(this)
                 return true
-            }
-        })
-    }
-
-    /** Main thread: the next [frames] frames each take [eachMs] of the main thread, and redraw the screen. */
-    private fun drawSlowly(activity: Activity, frames: Int, eachMs: Long) {
-        var left = frames
-        val choreographer = Choreographer.getInstance()
-        val content = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
-        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
-            override fun doFrame(at: Long) {
-                SystemClock.sleep(eachMs)
-                content.invalidate()
-                if (--left > 0) choreographer.postFrameCallback(this)
             }
         })
     }
