@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -104,4 +105,75 @@ class ReporterLatchTest {
             assertEquals("nothing waits eight seconds on the main thread", before, main.nextScheduledTaskTime)
         }
     }
+
+    /**
+     * Android ends the app's process with the reporter open, and makes the reporter again when
+     * the person comes back: a reporter nobody asked for in this process. It holds the latch like
+     * any other, so a shake opens no second one over it; and gives it back when it closes.
+     */
+    @Test
+    fun aReporterAndroidMadeAgainHoldsTheLatchUntilItCloses() {
+        phone.startSdk()
+        val shop = phone.open(ShopActivity::class)
+        val reporter = Robolectric.buildActivity(ReporterActivity::class.java).setup() // no request came before it
+
+        CatchDev.presentReporter()
+        pass(0)
+        assertNull("a second reporter over the one that is open", shadowOf(shop).nextStartedActivity)
+
+        reporter.recreate() // the phone is turned: the reporter is made again, and is still open
+        CatchDev.presentReporter()
+        pass(0)
+        assertNull("a second reporter over the one that was turned", shadowOf(shop).nextStartedActivity)
+
+        reporter.get().finish()
+        reporter.pause().stop().destroy()
+        CatchDev.presentReporter()
+        pass(0)
+        assertNotNull("after it closed, the next request opens one", shadowOf(shop).nextStartedActivity)
+    }
+
+    /**
+     * A reporter that Android creates after its request's eight seconds were up, when the next
+     * request is already on its way. It is open, so nothing opens over it, also once the next
+     * request's eight seconds are up; it leaves that request's watchdog alone; and when it has
+     * closed, the next request opens a reporter.
+     */
+    @Test
+    fun aReporterThatComesAfterItsEightSecondsHoldsTheLatchAndLeavesTheNextRequestsWatchdogAlone() {
+        phone.startSdk()
+        val shop = phone.open(ShopActivity::class)
+        CatchDev.presentReporter()
+        pass(0)
+        val late = checkNotNull(shadowOf(shop).nextStartedActivity) // started, and Android takes its time
+        pass(8_050) // its eight seconds are up
+
+        CatchDev.presentReporter() // the next request
+        pass(0)
+        assertNotNull(shadowOf(shop).nextStartedActivity)
+        val reporter = Robolectric.buildActivity(ReporterActivity::class.java, late).setup() // and now the first one comes
+        assertNotNull("the next request's watchdog still waits", watchdog())
+
+        pass(8_100) // the next request's eight seconds are up, and its reporter never came
+        CatchDev.presentReporter()
+        pass(0)
+        assertNull("a reporter over the one that is open", shadowOf(shop).nextStartedActivity)
+
+        reporter.get().finish()
+        reporter.pause().stop().destroy()
+        CatchDev.presentReporter()
+        pass(0)
+        assertNotNull("after it closed, the next request opens one", shadowOf(shop).nextStartedActivity)
+    }
+
+    /** A reporter cancels the watchdog of the request it came of, as before. */
+    @Test
+    fun aReporterTakesBackTheWatchdogOfItsOwnRequest() {
+        phone.startSdk()
+        phone.open(ShopActivity::class)
+        phone.openTheReporterAndCancel { assertNull(watchdog()) }
+    }
+
+    private fun watchdog(): Any? =
+        CatchDev::class.java.getDeclaredField("captureWatchdog").apply { isAccessible = true }.get(null)
 }

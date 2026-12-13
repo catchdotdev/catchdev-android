@@ -733,12 +733,15 @@ class ShakeHintTest {
     }
 
     /**
-     * A window is drawn once a frame. The reporter's picture waits for two: the first one's
-     * callbacks run before the window is drawn without the hint.
+     * A view that was taken out of its window is on the screen, and in a copy of it, until the
+     * window has been drawn again. Frames are not that: an app can hold its window's drawing back
+     * (a splash screen kept up, a postponed transition) while frames go by. So the reporter waits
+     * for a draw of the window, and for the frame after it, by which the drawing is on the screen.
      */
     @Test
-    fun theReporterWaitsTwoFramesAfterTheHintIsTakenAway() {
+    fun theReporterWaitsForTheWindowToBeDrawnWithoutTheHintAndAFrameMore() {
         val hint = firstLaunchShowsTheHint()
+        val window = phoneFront().window.decorView
         pass(1_000)
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(100))
@@ -747,13 +750,131 @@ class ShakeHintTest {
             CatchDev.shakeHint.whenGone { wentOn = true } // as presentReporter does before its picture
             assertNull(hint.parent)
 
-            pass(100) // one frame
-            assertFalse("after one frame", wentOn)
-            pass(100) // another
-            assertTrue("after two", wentOn)
+            pass(250) // two frames and more, and the window was not drawn
+            assertFalse("after frames with no draw", wentOn)
+            assertTrue(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
+
+            window.viewTreeObserver.dispatchOnDraw() // the window is drawn, without the hint
+            assertFalse("as it is drawn", wentOn)
+            assertTrue("drawn, and not on the screen yet", CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
+            pass(100) // the frame after
+            assertTrue("a frame after the draw", wentOn)
+            assertFalse(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
         } finally {
             ShadowChoreographer.reset()
         }
+    }
+
+    /**
+     * The app holds its window's drawing back, and the reporter is asked for while the hint shows.
+     * After half a second the reporter goes on, with the hint still on the screen: its picture is
+     * then drawn from the window's views, which the hint is no longer one of, and not copied from
+     * the screen. Once the window has been drawn again, a picture is a copy of the screen as ever.
+     */
+    @Test
+    fun aPictureTakenBeforeTheWindowWasDrawnAgainIsDrawnFromItsViews() {
+        CatchDev.isScreenshotAttachmentEnabled = true
+        firstLaunchShowsTheHint()
+        val front = phoneFront()
+        pass(1_000)
+
+        CatchDev.presentReporter()
+        pass(450)
+        assertNull("it waits for a draw", shadowOf(front).nextStartedActivity)
+        ScreenshotCapturer.lastCaptureMethod = null
+        pass(100) // half a second, and nothing was drawn: nothing is here, unless a test says so
+        assertNotNull("it goes on", shadowOf(front).nextStartedActivity)
+        assertEquals(ScreenshotCapturer.Method.DRAW_VIEW, ScreenshotCapturer.lastCaptureMethod)
+        pass(8_000) // that reporter never came, and its request is over
+
+        // A later reporter, the window still not drawn: from its views again.
+        assertTrue(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(front))
+        ScreenshotCapturer.lastCaptureMethod = null
+        phone.openTheReporterAndCancel { }
+        assertEquals(ScreenshotCapturer.Method.DRAW_VIEW, ScreenshotCapturer.lastCaptureMethod)
+
+        front.window.decorView.viewTreeObserver.dispatchOnDraw()
+        pass(50)
+        ScreenshotCapturer.lastCaptureMethod = null
+        phone.openTheReporterAndCancel { }
+        assertEquals("the window was drawn since", ScreenshotCapturer.Method.PIXEL_COPY, ScreenshotCapturer.lastCaptureMethod)
+    }
+
+    /** With no hint having shown, the picture is taken as it always was. */
+    @Test
+    fun withNoHintThePictureIsTakenAsEver() {
+        CatchDev.isScreenshotAttachmentEnabled = true
+        CatchDev.isShakeHintEnabled = false
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+        assertNull(hint())
+
+        ScreenshotCapturer.lastCaptureMethod = null
+        phone.openTheReporterAndCancel { }
+        assertEquals(ScreenshotCapturer.Method.PIXEL_COPY, ScreenshotCapturer.lastCaptureMethod)
+    }
+
+    /** Only the window the hint left: another screen's picture is a copy of the screen. */
+    @Test
+    fun aPictureOfAnotherScreenThanTheOneTheHintLeftIsTakenAsEver() {
+        CatchDev.isScreenshotAttachmentEnabled = true
+        firstLaunchShowsTheHint()
+        pass(1_000)
+        CatchDev.shakeHint.whenGone { }
+        pass(600) // given up: the first screen was not drawn again
+        assertTrue(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
+        val next = phone.open(CafeActivity::class)
+        pass(0)
+
+        assertFalse(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(next))
+        ScreenshotCapturer.lastCaptureMethod = null
+        phone.openTheReporterAndCancel { }
+        assertEquals(ScreenshotCapturer.Method.PIXEL_COPY, ScreenshotCapturer.lastCaptureMethod)
+    }
+
+    /**
+     * The hint could not be taken out of its window the usual way (the window refused once). It is
+     * taken out all the same: the reporter's picture is of this window.
+     */
+    @Test
+    fun aHintItsWindowWouldNotLetGoAtFirstIsTakenOutAllTheSame() {
+        val hint = theHintInAPartOfTheWindowThatRefuses(times = 1)
+        assertNull("taken out at the second try", hint.parent)
+    }
+
+    /** And where it cannot be taken out at all, it is hidden, and the reporter goes on. */
+    @Test
+    fun aHintItsWindowWillNotLetGoAtAllIsHidden() {
+        val hint = theHintInAPartOfTheWindowThatRefuses(times = Int.MAX_VALUE)
+        assertEquals(View.GONE, hint.visibility)
+    }
+
+    private fun theHintInAPartOfTheWindowThatRefuses(times: Int): View {
+        val hint = firstLaunchShowsTheHint()
+        val screen = phoneFront()
+        pass(1_000)
+        var left = times
+        val holder = object : FrameLayout(screen) {
+            override fun removeView(view: View?) {
+                if (left > 0) {
+                    left--
+                    throw IllegalStateException("not now")
+                }
+                super.removeView(view)
+            }
+        }
+        val decor = screen.window.decorView as ViewGroup
+        decor.removeView(hint)
+        holder.addView(hint)
+        decor.addView(holder)
+
+        var wentOn = false
+        CatchDev.shakeHint.whenGone { wentOn = true }
+        pass(600)
+        assertTrue("the reporter goes on", wentOn)
+        assertNull(hint())
+        return hint
     }
 
     /** Frames stop coming when the display is off. The reporter then opens after half a second all the same. */
@@ -770,6 +891,7 @@ class ShakeHintTest {
             assertEquals("not yet", 0, wentOn)
             pass(100)
             assertEquals("after half a second", 1, wentOn)
+            assertTrue("and the hint may be on the screen still", CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
             pass(20 * 60_000) // and the frames, when they come, start nothing a second time
             assertEquals(1, wentOn)
         } finally {

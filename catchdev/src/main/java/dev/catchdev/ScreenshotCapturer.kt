@@ -54,8 +54,18 @@ internal object ScreenshotCapturer {
     internal fun methodFor(sdkInt: Int): Method =
         if (sdkInt >= Build.VERSION_CODES.O) Method.PIXEL_COPY else Method.DRAW_VIEW
 
-    fun capture(activity: Activity, callback: (Bitmap?) -> Unit) =
-        capture(activity, methodFor(Build.VERSION.SDK_INT), callback)
+    fun capture(activity: Activity, callback: (Bitmap?) -> Unit) = capture(activity, methodNow(activity), callback)
+
+    /**
+     * [methodFor] this device, with one exception: a window whose surface may show something its
+     * views no longer hold. That is the "Shake to Report" hint, taken away and the window not
+     * drawn since (the app is holding its drawing back). A copy of the surface would have the
+     * hint in it, so the views are drawn instead, as on Android 7. Views that only the GPU can
+     * draw (a hardware bitmap) make that fail, and then there is no screenshot: better none than
+     * one with the hint in it. With no hint in play, nothing is different.
+     */
+    private fun methodNow(activity: Activity): Method =
+        if (CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(activity)) Method.DRAW_VIEW else methodFor(Build.VERSION.SDK_INT)
 
     /**
      * [callback] fires exactly once: with the screenshot, or with null for a text-only report

@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityManager
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -39,7 +40,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * **Never in a screenshot.** The hint is in the app's own window, which is what the reporter
  * takes a picture of. [whenGone] takes it out and waits until the window has been drawn without
- * it: a view that was removed is still in the picture until then.
+ * it: a view that was removed is still on the screen, and in a copy of it, until then. When the
+ * wait is given up before such a draw, [mayStillBeOnTheSurfaceOf] says so, and the picture is
+ * made by drawing the window's views instead.
  *
  * **Nothing here may throw into the host app.** The hint is an extra. Whatever goes wrong while
  * it is built, shown or taken away (a host whose resources fail, a window in a state nobody
@@ -129,6 +132,15 @@ internal class ShakeHint(
         }
     }
     private var settling = false
+
+    /** How many hints have been taken away. What was set going for an earlier one does nothing. */
+    private var removals = 0
+
+    /** The window a hint left and that has not been drawn since: its surface may still show it. */
+    private var stale: WeakReference<View>? = null
+
+    /** The window watched for its next draw, and the listener that watches. */
+    private var watching: Pair<WeakReference<View>, ViewTreeObserver.OnDrawListener>? = null
     private val settleAnyway = Runnable { settled() }
     private val waitingForItGone = ArrayList<() -> Unit>()
 
@@ -226,10 +238,8 @@ internal class ShakeHint(
             val shown = view ?: return
             view = null
             if (!counted) synchronized(lock) { attempts++ } // nobody saw it
-            // Two frames: the first one's callbacks run before the window is drawn without the hint,
-            // the second one's after that drawing was handed over. A copy of the window asked for
-            // from then on comes after it.
             settling = true
+            val window = shown.rootView // before it leaves: the window's root, which it is a child of
             try {
                 shown.detach()
             } catch (error: Throwable) {
@@ -246,18 +256,12 @@ internal class ShakeHint(
                 }
             }
             try {
-                // Frames stop coming while the display is off. Whoever waits is not kept for them.
+                // Frames stop coming while the display is off, and an app can hold its window's
+                // drawing back. Whoever waits is not kept for either.
                 // Asynchronous: a window that waits to be drawn holds back the main thread's
                 // ordinary messages until its frame, which is the very thing that is not coming.
                 main.sendMessageDelayed(Message.obtain(main, settleAnyway).apply { isAsynchronous = true }, SETTLE_AT_MOST_MS)
-                val frames = Choreographer.getInstance()
-                frames.postFrameCallback {
-                    try {
-                        frames.postFrameCallback { settled() }
-                    } catch (error: Throwable) {
-                        settled()
-                    }
-                }
+                watchForADrawWithoutIt(window)
             } catch (error: Throwable) {
                 settled()
             }
@@ -266,7 +270,69 @@ internal class ShakeHint(
         }
     }
 
-    /** The window has been drawn without the hint: whoever waited for that goes on. */
+    /**
+     * Main thread: the hint has just left [window]. What is on the screen, and so what a copy of
+     * the window's surface gets, shows it until the window has been DRAWN again and that drawing
+     * has reached the surface. A frame is not a draw: an app can hold its window's drawing back
+     * for as long as it likes (an `OnPreDrawListener` that answers false, as apps do to keep a
+     * splash screen up), and frames go by all the while.
+     *
+     * So: watch for the window's next draw, then let one more frame begin, by which time that
+     * drawing has been handed over. Until then [mayStillBeOnTheSurfaceOf] says so, also after
+     * the wait was given up.
+     */
+    private fun watchForADrawWithoutIt(window: View) {
+        stopWatching()
+        val removal = ++removals
+        stale = WeakReference(window)
+        val frames = Choreographer.getInstance()
+        var drawn = false
+        val listener = ViewTreeObserver.OnDrawListener {
+            if (drawn || removal != removals) return@OnDrawListener
+            drawn = true
+            try {
+                frames.postFrameCallback {
+                    if (removal != removals) return@postFrameCallback
+                    stale = null
+                    stopWatching()
+                    settled()
+                }
+            } catch (error: Throwable) {
+                // No frame to wait for: the surface goes on counting as showing the hint.
+            }
+        }
+        window.viewTreeObserver.addOnDrawListener(listener)
+        watching = WeakReference(window) to listener
+        window.invalidate() // a draw is due anyway, the hint having left; this makes sure one is asked for
+    }
+
+    /** Main thread: stop watching for a draw. Not from inside a draw: Android refuses that. */
+    private fun stopWatching() {
+        val (window, listener) = watching ?: return
+        watching = null
+        try {
+            window.get()?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnDrawListener(listener)
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: ${error.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Main thread: whether what is on the screen of [activity]'s window may still show a hint that
+     * has left it: the window has not been drawn since. A picture of that window must then be
+     * made by drawing its views, which the hint is no longer one of, and not by copying its
+     * surface.
+     */
+    fun mayStillBeOnTheSurfaceOf(activity: Activity): Boolean {
+        val window = stale?.get() ?: return false
+        return try {
+            activity.window?.decorView === window
+        } catch (error: Throwable) {
+            true
+        }
+    }
+
+    /** The window has been drawn without the hint, or the wait for that is given up: whoever waited goes on. */
     private fun settled() {
         if (!settling) return
         main.removeCallbacks(settleAnyway)
@@ -475,6 +541,9 @@ internal class ShakeHint(
         view = null
         pendingLook = null
         settling = false
+        stopWatching()
+        stale = null
+        removals++
         waitingForItGone.clear()
         synchronized(lock) {
             context = null

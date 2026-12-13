@@ -46,6 +46,9 @@ object CatchDev {
     private const val TAG = "CatchDev"
     private const val CAPTURE_WATCHDOG_MS = 8_000L
 
+    /** On the reporter's intent: which call to [presentReporter] it came of. */
+    internal const val EXTRA_PRESENT = "dev.catchdev.reporter.present"
+
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
@@ -479,10 +482,11 @@ object CatchDev {
         // alone: one left over from a reporter that opened and closed must not free the latch a
         // later call holds while its reporter is on the way, or a second would open over it.
         val watchdog: Runnable
+        val present: Int
         synchronized(lock) {
             if (presenting) return
             presenting = true
-            val present = ++presents
+            present = ++presents
             watchdog = Runnable {
                 synchronized(lock) {
                     if (presents != present) return@synchronized
@@ -513,19 +517,21 @@ object CatchDev {
                     Log.w(TAG, "presentReporter(): the screen in front went away — ignored.")
                 } else {
                     pendingScreenName = screens.nameOf(from)
-                    captureAndLaunch(from)
+                    captureAndLaunch(from, present)
                 }
             }
         }
     }
 
     /** Main thread: take the screenshot of [activity]'s screen, if screenshots are on, and open the reporter over it. */
-    private fun captureAndLaunch(activity: Activity) {
+    private fun captureAndLaunch(activity: Activity, present: Int) {
         val launch = {
             try {
                 val dark = ReporterColors.darkFor(activity, synchronized(lock) { appearance })
                 activity.startActivity(
-                    Intent(activity, ReporterActivity::class.java).putExtra(ReporterColors.EXTRA_DARK, dark),
+                    Intent(activity, ReporterActivity::class.java)
+                        .putExtra(ReporterColors.EXTRA_DARK, dark)
+                        .putExtra(EXTRA_PRESENT, present),
                 )
             } catch (e: Exception) {
                 pendingScreenshot = null
@@ -939,10 +945,15 @@ object CatchDev {
             object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                     if (activity is ReporterActivity) {
-                        // The reporter is here: its call's watchdog has nothing left to watch.
+                        // A reporter is here, and holds the latch until it is destroyed: also one
+                        // nobody asked for now (Android made it again after ending the process).
+                        // The watchdog of the call it came of has nothing left to watch. A
+                        // reporter that came of an earlier call, late, leaves this one's alone.
+                        val cameOf = activity.intent?.getIntExtra(EXTRA_PRESENT, 0) ?: 0
                         val watchdog = synchronized(lock) {
                             reporterAlive = true
-                            captureWatchdog.also { captureWatchdog = null }
+                            presenting = true
+                            if (cameOf == presents) captureWatchdog.also { captureWatchdog = null } else null
                         }
                         watchdog?.let(mainHandler::removeCallbacks)
                     }
