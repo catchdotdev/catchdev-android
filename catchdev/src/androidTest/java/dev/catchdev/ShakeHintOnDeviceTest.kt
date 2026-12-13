@@ -271,7 +271,15 @@ class ShakeHintOnDeviceTest {
                 assertFalse(hint.isFocused)
             }
             onView(withTagValue(equalTo(HintHostActivity.FIELD as Any))).perform(typeTextIntoFocusedView("kiln"))
-            scenario.onActivity { assertEquals("what was typed reached the field", "kiln", it.field.text.toString()) }
+            // A key goes by way of the keyboard, and on a busy device the last ones are still on
+            // their way when the typing is said to be done.
+            var typed = ""
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            while (typed != "kiln" && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity { typed = it.field.text.toString() }
+                if (typed != "kiln") SystemClock.sleep(50)
+            }
+            assertEquals("what was typed reached the field", "kiln", typed)
 
             awaitGone(scenario, withinMs = 15_000)
             scenario.onActivity { assertSame("and when the hint goes", it.field, it.currentFocus) }
