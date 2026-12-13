@@ -26,10 +26,17 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
 - **The SDK makes one request that is not a report.** While the hint is on, it reads the hint's
   settings from `GET <endpoint>/api/v1/feedback/config` when the app comes to the foreground: once
   a day after an answer, and after a failure not again for an hour in the same run of the app
-  (longer when the answer's `Retry-After` says so, up to a day). The request carries the access
-  key and the SDK's version (`User-Agent: catchdev-android/<version>`), and nothing about the user
-  or the device; the server sees the IP address, as with any request. If your privacy notes say
+  (longer when the answer's `Retry-After` says so, up to a day). The SDK sets three headers on it:
+  `x-access-token` (the access key), `User-Agent: catchdev-android/<version>` and the constant
+  `X-CatchDev-Internal: 1`. None names the user or the device; the server sees the IP address, as
+  with any request. If your privacy notes say
   the SDK contacts catch.dev only when a user sends a report, add this, or turn the hint off.
+
+### Fixed
+
+- **A second reporter could open over the first.** A reporter opened and closed, then another
+  asked for just under eight seconds after the first request and asked for again a moment later
+  (a second shake), opened two. Each request's watchdog now speaks for that request alone.
 
 ### Upgrading
 

@@ -5,8 +5,11 @@ import android.content.Context
 import android.os.Handler
 import android.os.Build
 import android.os.Looper
+import android.os.Message
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityManager
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
@@ -43,7 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * thought of) is caught, logged, and ends with no hint: see [guarded].
  *
  * Threads: what touches a view or [front] runs on the main thread, and says so. Disk and network
- * run on [background], never on the thread that calls `start`. The rest is guarded by [lock].
+ * run on [background], never on the thread that calls `start`, and never while holding [lock],
+ * which the main thread takes. The rest is guarded by [lock].
  */
 internal class ShakeHint(
     /** What the SDK is set to now, or null when no hint may show: not started, or switched off. */
@@ -228,8 +232,24 @@ internal class ShakeHint(
             settling = true
             try {
                 shown.detach()
+            } catch (error: Throwable) {
+                CatchDev.log("shake hint: taking it away failed (${error.javaClass.simpleName})")
+            }
+            if (shown.parent != null) {
+                // It is in the window still. It must not be drawn again, whatever else: the
+                // reporter's picture is of this window.
+                try {
+                    shown.visibility = View.GONE
+                    (shown.parent as? ViewGroup)?.removeView(shown)
+                } catch (error: Throwable) {
+                    CatchDev.log("shake hint: it could not be taken out of its window (${error.javaClass.simpleName})")
+                }
+            }
+            try {
                 // Frames stop coming while the display is off. Whoever waits is not kept for them.
-                main.postDelayed(settleAnyway, SETTLE_AT_MOST_MS)
+                // Asynchronous: a window that waits to be drawn holds back the main thread's
+                // ordinary messages until its frame, which is the very thing that is not coming.
+                main.sendMessageDelayed(Message.obtain(main, settleAnyway).apply { isAsynchronous = true }, SETTLE_AT_MOST_MS)
                 val frames = Choreographer.getInstance()
                 frames.postFrameCallback {
                     try {
@@ -239,7 +259,6 @@ internal class ShakeHint(
                     }
                 }
             } catch (error: Throwable) {
-                CatchDev.log("shake hint: taking it away failed (${error.javaClass.simpleName})")
                 settled()
             }
         } catch (error: Throwable) {
@@ -318,9 +337,13 @@ internal class ShakeHint(
             hint = ShakeHintView(activity, config, ReporterColors.darkFor(activity, now.appearance))
             hint.setOnClickListener {
                 guarded("its tap") {
-                    countAsShown()
-                    remove() // out of the window before the reporter takes its picture of it
-                    onTap()
+                    try {
+                        countAsShown()
+                    } finally {
+                        // Whatever became of the counting, a tap opens the reporter.
+                        remove() // out of the window before the reporter takes its picture of it
+                        onTap()
+                    }
                 }
             }
             if (!hint.attach(activity)) return
@@ -390,9 +413,16 @@ internal class ShakeHint(
         }
     }
 
-    /** On a background thread: the hint's file, or null before `start`. */
-    private fun store(): ShakeHintStore? = synchronized(lock) {
-        store ?: context?.let { ShakeHintStore(ShakeHintStore.file(it)) }?.also { store = it }
+    /** On a background thread: the hint's file, or null before `start`. Holds no lock while it looks for it. */
+    private fun store(): ShakeHintStore? {
+        val (made, from) = synchronized(lock) { store to context }
+        if (made != null) return made
+        // Finding the file's directory reads the disk, and can take long. Not under [lock]: the
+        // main thread takes it, and would wait for the disk with whoever holds it.
+        val found = ShakeHintStore(ShakeHintStore.file(from ?: return null))
+        return synchronized(lock) {
+            if (context !== from) found else store ?: found.also { store = it }
+        }
     }
 
     /**

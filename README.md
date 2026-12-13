@@ -159,7 +159,9 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   is one button to a screen reader, and when animations are turned off on the device it appears
   and disappears without sliding.
 - Call `start` in your `Application`, or in your first activity's `onCreate`. Started later than
-  that, the SDK asks for the settings the next time the app comes to the foreground.
+  that, with a screen already showing, the SDK does not know that screen: it asks for the
+  settings, and can show the hint, from the next screen that opens or the next time the app comes
+  back to the foreground.
 
 ## Screen names
 
@@ -336,6 +338,7 @@ of the app.
 GET <endpoint>/api/v1/feedback/config
 Header: x-access-token: <apiKey>
 Header: User-Agent: catchdev-android/<SDK version>
+Header: X-CatchDev-Internal: 1
 → { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
 ```
 
@@ -347,10 +350,13 @@ info (model, OS version, SDK version, locale) **only when the user initiates a r
 
 Apart from reports, the SDK asks your endpoint for [the shake hint](#the-shake-hint)'s settings
 while the hint is on: once a day after an answer, and after a failure not again for an hour in the
-same run of the app. That request carries your access key and the SDK's version
-(`User-Agent: catchdev-android/<version>`), and nothing else of the SDK's: no user, no device
-model, no Android version, no install id. As with any request, the server sees the IP address it
-comes from. Turn the hint off and it is not made.
+same run of the app. The headers the SDK sets on that request are these three, and it has no
+body: `x-access-token` (your access key), `User-Agent: catchdev-android/<version>` (the SDK's
+version), and `X-CatchDev-Internal: 1` (a constant on every request of the SDK's, by which its
+failed-request recorder leaves the SDK's own calls out). Android's HTTP client adds `Host`,
+`Connection`, `Accept` and `Accept-Encoding`. None of it names the user, the device model, the
+Android version or the install. As with any request, the server sees the IP address it comes
+from. Turn the hint off and it is not made.
 
 **In transit.** The report is sent over HTTPS to your catch.dev endpoint, and each attachment
 over HTTPS to the upload URL that endpoint hands out. The SDK enforces this: `start` refuses an

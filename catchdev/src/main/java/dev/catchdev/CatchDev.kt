@@ -112,6 +112,12 @@ object CatchDev {
     private var presenting = false
     private var reporterAlive = false
 
+    /** How many times [presentReporter] has taken the latch. A watchdog acts only for its own. */
+    private var presents = 0
+
+    /** The watchdog of the call that holds the latch, until its reporter is created. */
+    private var captureWatchdog: Runnable? = null
+
     /** Started (visible) Activities. 0 → 1 is "the app entered the foreground" — see [install]. */
     private var startedActivities = 0
 
@@ -468,16 +474,25 @@ object CatchDev {
             Log.w(TAG, "presentReporter(): CatchDev is not started (no start(context, apiKey), or its endpoint was refused) — ignored.")
             return
         }
-        val alreadyPresenting = synchronized(lock) {
-            if (presenting) true else { presenting = true; false }
-        }
-        if (alreadyPresenting) return
-
         // Watchdog: if the reporter never launches (e.g. a PixelCopy callback is dropped),
-        // release the latch so the next shake/trigger still works.
-        mainHandler.postDelayed({
-            synchronized(lock) { if (presenting && !reporterAlive) presenting = false }
-        }, CAPTURE_WATCHDOG_MS)
+        // release the latch so the next shake/trigger still works. It speaks for this call
+        // alone: one left over from a reporter that opened and closed must not free the latch a
+        // later call holds while its reporter is on the way, or a second would open over it.
+        val watchdog: Runnable
+        synchronized(lock) {
+            if (presenting) return
+            presenting = true
+            val present = ++presents
+            watchdog = Runnable {
+                synchronized(lock) {
+                    if (presents != present) return@synchronized
+                    captureWatchdog = null
+                    if (presenting && !reporterAlive) presenting = false
+                }
+            }
+            captureWatchdog = watchdog
+        }
+        mainHandler.postDelayed(watchdog, CAPTURE_WATCHDOG_MS)
 
         // Capture + present on the main thread, so presentReporter() is safe from any thread.
         mainHandler.post {
@@ -487,10 +502,20 @@ object CatchDev {
                 Log.w(TAG, "presentReporter(): no foreground activity available — ignored.")
                 return@post
             }
-            pendingScreenName = screens.nameOf(activity)
             // The hint is in the window the screenshot is of: it goes first, and the capture
-            // waits until the window has been drawn without it.
-            shakeHint.whenGone { captureAndLaunch(activity) }
+            // waits until the window has been drawn without it. That takes two frames, in which
+            // the screen may have gone: the picture is of the one in front then.
+            shakeHint.whenGone {
+                val inFront = currentActivity?.get()
+                val from = if (inFront != null && !inFront.isDestroyed) inFront else null
+                if (from == null) {
+                    synchronized(lock) { presenting = false }
+                    Log.w(TAG, "presentReporter(): the screen in front went away — ignored.")
+                } else {
+                    pendingScreenName = screens.nameOf(from)
+                    captureAndLaunch(from)
+                }
+            }
         }
     }
 
@@ -913,7 +938,14 @@ object CatchDev {
         application.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                    if (activity is ReporterActivity) synchronized(lock) { reporterAlive = true }
+                    if (activity is ReporterActivity) {
+                        // The reporter is here: its call's watchdog has nothing left to watch.
+                        val watchdog = synchronized(lock) {
+                            reporterAlive = true
+                            captureWatchdog.also { captureWatchdog = null }
+                        }
+                        watchdog?.let(mainHandler::removeCallbacks)
+                    }
                 }
 
                 override fun onActivityResumed(activity: Activity) {

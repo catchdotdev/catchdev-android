@@ -1,5 +1,8 @@
 package dev.catchdev
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -41,8 +44,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSensor
 import java.io.File
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -520,13 +525,293 @@ class ShakeHintTest {
         settle()
         assertNotNull(hint())
 
-        CatchDev.presentReporter()
-        shadowOf(Looper.getMainLooper()).runOneTask() // the hint is out; the capture waits for two frames
-        phone.back() // the screen that had the hint is finished meanwhile
-        pass(1_000)
+        val cafe = phoneFront()
+        ShadowChoreographer.setPaused(true) // frames come as the phone's time passes, and not before
+        ShadowChoreographer.setFrameDelay(Duration.ofMinutes(10)) // none: the wait ends after its half second
+        try {
+            CatchDev.presentReporter()
+            shadowOf(Looper.getMainLooper()).runOneTask() // the hint is out; the capture waits for two frames
+            assertNull("the hint is out, and the picture waits", shadowOf(cafe).peekNextStartedActivity())
+            phone.back() // the screen that had the hint is finished meanwhile
+            pass(600)
+        } finally {
+            ShadowChoreographer.reset()
+        }
+        pass(1_000) // frames again: the picture is taken
 
         assertNull(hint())
         assertSame(cafes, phoneFront())
+        assertEquals(ReporterActivity::class.java.name, shadowOf(cafes).nextStartedActivity?.component?.className)
+        // Which screen it was opened over, and has its picture of: the one the report will name.
+        assertEquals("the screen in front now, not the one that is gone", cafes.javaClass.simpleName, CatchDev.consumePendingScreenName())
+        assertFalse(cafe.javaClass.simpleName == cafes.javaClass.simpleName)
+    }
+
+    /** And when no screen is left after the wait, nothing opens, and the next request is not held up. */
+    @Test
+    fun whenTheOnlyScreenIsGoneAfterTheWaitNoReporterOpensAndTheNextRequestDoes() {
+        phone.startSdk()
+        val only = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        settle()
+        assertNotNull(hint())
+
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMinutes(10)) // none: the wait ends after its half second
+        try {
+            CatchDev.presentReporter()
+            shadowOf(Looper.getMainLooper()).runOneTask()
+            only.pause().stop().destroy()
+            pass(600)
+        } finally {
+            ShadowChoreographer.reset()
+        }
+        pass(20 * 60_000) // frames again, the one that was held back first
+        assertNull("nothing opens: there is no screen to open it over", shadowOf(only.get()).nextStartedActivity)
+
+        val next = phone.open(CafeActivity::class)
+        CatchDev.presentReporter()
+        pass(1_000)
+        assertNotNull("the first request gave its turn back", shadowOf(next).nextStartedActivity)
+    }
+
+    // MARK: - A hint that can't be taken away tidily
+
+    /** Makes the hint's tidying up throw as it is taken away: the animation it stops has a listener that fails. */
+    private fun failToTidyUp(hint: ShakeHintView) {
+        val wiggle = ShakeHintView::class.java.getDeclaredField("wiggle").apply { isAccessible = true }
+        wiggle.set(
+            hint,
+            ObjectAnimator.ofFloat(hint, View.ALPHA, 1f, 1f).apply {
+                duration = 1_000_000
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) = throw IllegalStateException("cancel failed")
+                })
+                start()
+            },
+        )
+    }
+
+    /**
+     * The reporter takes a picture of the window the hint is in. Whatever goes wrong while the
+     * hint is taken away, it is out of that window before the picture.
+     */
+    @Test
+    fun aHintThatFailsAsItIsTakenAwayIsStillOutOfTheWindowBeforeTheReporterOpens() {
+        val hint = firstLaunchShowsTheHint()
+        val cafes = hint.context as CafesActivity
+        failToTidyUp(hint)
+        var inTheWindowWhenThePictureMayBeTaken: Boolean? = null
+
+        // As presentReporter does: take the hint away, then go on.
+        CatchDev.shakeHint.whenGone {
+            inTheWindowWhenThePictureMayBeTaken = cafes.window.decorView.findViewById<View>(R.id.catchdev_shake_hint) != null
+        }
+        assertNull("out of the window at once", hint.parent)
+        pass(600)
+        assertEquals(false, inTheWindowWhenThePictureMayBeTaken)
+
+        CatchDev.presentReporter()
+        pass(600)
+        assertNotNull("and the reporter opens", shadowOf(cafes).nextStartedActivity)
+    }
+
+    @Test
+    fun aHintThatFailsAsItIsTakenAwayLeavesWithItsScreen() {
+        val hint = firstLaunchShowsTheHint()
+        failToTidyUp(hint)
+        phone.goHomeAndComeBack()
+        assertNull(hint.parent)
+        assertNull(hint())
+    }
+
+    @Test
+    fun aHintThatFailsAsItIsTakenAwayLeavesAtTheEndOfItsTime() {
+        val hint = firstLaunchShowsTheHint()
+        failToTidyUp(hint)
+        pass(6_000) // its four seconds, and the slide out
+        assertNull(hint.parent)
+        assertNull(hint())
+    }
+
+    // MARK: - A failure in each of the hint's moments
+
+    /** The app's clock fails from here on: what the hint does next throws. */
+    private fun theClockFails() {
+        CatchDev.shakeHint.clock = { throw IllegalStateException("the clock failed") }
+    }
+
+    /** Had anything reached the main thread, the pass of time in these tests would throw it. */
+    @Test
+    fun aFailureAsTheHintIsCountedAsShownCostsOnlyTheHint() {
+        val hint = firstLaunchShowsTheHint()
+        theClockFails()
+        pass(1_300) // in place for a second: counted
+        assertNull("taken away", hint.parent)
+        assertNull(hint())
+    }
+
+    @Test
+    fun aFailureAsTheHintsTimeIsUpCostsOnlyTheHint() {
+        CatchDev.shakeHint.visibleMs = 100 // its time is up before it has been in place for a second
+        try {
+            phone.startSdk()
+            val cafes = phone.open(CafesActivity::class)
+            CatchDev.shakeHint.awaitIdleForTesting()
+            pass(0)
+            CatchDev.shakeHint.awaitIdleForTesting()
+            pass(1_100)
+            CatchDev.shakeHint.awaitIdleForTesting() // what is kept was read: the hint is shown next
+            theClockFails()
+            pass(1_000) // it comes up, slides in, and its time is up: counting it fails
+
+            assertNull(hint())
+            assertNull(cafes.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+            CatchDev.shakeHint.clock = { now }
+            CatchDev.shakeHint.awaitIdleForTesting()
+            assertNull("it was not counted", ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+        } finally {
+            CatchDev.shakeHint.visibleMs = ShakeHint.VISIBLE_MS
+        }
+    }
+
+    @Test
+    fun aFailureAtTheTapStillOpensTheReporter() {
+        val hint = firstLaunchShowsTheHint()
+        val cafes = hint.context as CafesActivity
+        theClockFails()
+
+        hint.performClick()
+
+        assertNull(hint.parent)
+        pass(600)
+        assertNotNull("the reporter", shadowOf(cafes).nextStartedActivity)
+    }
+
+    @Test
+    fun aFailureAsTheReporterOpensOverAHintStillOpensTheReporter() {
+        val hint = firstLaunchShowsTheHint()
+        val cafes = hint.context as CafesActivity
+        theClockFails()
+
+        CatchDev.presentReporter()
+        pass(600)
+
+        assertNull(hint.parent)
+        assertNotNull("the reporter", shadowOf(cafes).nextStartedActivity)
+    }
+
+    /** A hint over which the reporter was opened has done what it was there for, however briefly it showed. */
+    @Test
+    fun aHintTheReporterWasOpenedOverCountsAsShown() {
+        firstLaunchShowsTheHint() // under a second ago
+        CatchDev.presentReporter()
+        pass(600)
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+    }
+
+    /**
+     * Two of the app's screens side by side, both in front as far as Android says: the hint is in
+     * the first, and the SDK takes the second to be in front. When the first leaves, its hint goes.
+     */
+    @Test
+    fun aHintInAScreenBesideTheOneInFrontGoesWhenItsScreenLeaves() {
+        phone.startSdk()
+        val first = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        settle()
+        val hint = checkNotNull(hint())
+        assertSame(first.get(), hint.context)
+        val second = Robolectric.buildActivity(CafeActivity::class.java).setup() // beside it: the first is not paused
+        assertSame(second.get(), phoneFront())
+        assertNotNull("still up in the first", hint.parent)
+
+        first.pause()
+
+        assertNull(hint.parent)
+        assertNull(hint())
+        assertSame("the second is in front still", second.get(), phoneFront())
+    }
+
+    /**
+     * A window is drawn once a frame. The reporter's picture waits for two: the first one's
+     * callbacks run before the window is drawn without the hint.
+     */
+    @Test
+    fun theReporterWaitsTwoFramesAfterTheHintIsTakenAway() {
+        val hint = firstLaunchShowsTheHint()
+        pass(1_000)
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(100))
+        try {
+            var wentOn = false
+            CatchDev.shakeHint.whenGone { wentOn = true } // as presentReporter does before its picture
+            assertNull(hint.parent)
+
+            pass(100) // one frame
+            assertFalse("after one frame", wentOn)
+            pass(100) // another
+            assertTrue("after two", wentOn)
+        } finally {
+            ShadowChoreographer.reset()
+        }
+    }
+
+    /** Frames stop coming when the display is off. The reporter then opens after half a second all the same. */
+    @Test
+    fun withNoFramesComingTheReporterGoesOnAfterHalfASecond() {
+        firstLaunchShowsTheHint()
+        pass(1_000)
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMinutes(10))
+        try {
+            var wentOn = 0
+            CatchDev.shakeHint.whenGone { wentOn++ }
+            pass(450)
+            assertEquals("not yet", 0, wentOn)
+            pass(100)
+            assertEquals("after half a second", 1, wentOn)
+            pass(20 * 60_000) // and the frames, when they come, start nothing a second time
+            assertEquals(1, wentOn)
+        } finally {
+            ShadowChoreographer.reset()
+        }
+    }
+
+    /** Finding the hint's file can take long on a slow disk. The app's main thread does not wait with it. */
+    @Test
+    fun theMainThreadDoesNotWaitWhileTheHintsFileIsLookedFor() {
+        val looking = CountDownLatch(1)
+        val found = CountDownLatch(1)
+        val slowDisk = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir(): File {
+                looking.countDown()
+                found.await(20, TimeUnit.SECONDS)
+                return super.getNoBackupFilesDir()
+            }
+        }
+        val settings = ShakeHint.Conditions(
+            Configuration("ck_test_key", "http://127.0.0.1:${phone.server.port}"),
+            intervalDays = 7,
+            appearance = ReporterAppearance.AUTOMATIC,
+            reporterOpen = false,
+        )
+        val hint = ShakeHint({ settings }, {})
+        hint.started(slowDisk)
+        hint.refresh() // a thread of the hint's goes to find the file
+        assertTrue(looking.await(10, TimeUnit.SECONDS))
+
+        // What the main thread calls meanwhile: each takes the hint's lock.
+        val calls = thread {
+            hint.refresh()
+            hint.started(slowDisk)
+            hint.forgetForTesting()
+        }
+        calls.join(5_000)
+        val waited = calls.isAlive
+        found.countDown()
+        calls.join(10_000)
+        hint.awaitIdleForTesting()
+        assertFalse("the calls waited for the disk", waited)
     }
 
     /** No answer of a backend's, however wrong, is a config, and none is thrown at the app. */
@@ -1076,6 +1361,10 @@ class ShakeHintTest {
         assertEquals(12 * dp, params.bottomMargin.toFloat(), 1f)
         assertEquals(40 + 16 * dp, params.leftMargin.toFloat(), 1f)
         assertEquals(130 + 16 * dp, params.rightMargin.toFloat(), 1f)
+
+        // As Android tells it: the window's views are handed what covers the window now.
+        hint.context.let { it as CafesActivity }.window.decorView.dispatchApplyWindowInsets(covered(left = 0, right = 0, bottom = 300))
+        assertEquals("told by Android", 300 + 12 * dp, params.bottomMargin.toFloat(), 1f)
     }
 
     /** What is typed goes on going where it went: the hint can be reached with a keyboard, and takes nothing by itself. */

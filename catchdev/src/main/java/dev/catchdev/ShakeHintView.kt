@@ -153,14 +153,18 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
     /** Android tells the window's views that what covers its edges changed. Nothing is taken from the others. */
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
         try {
-            // The window's own, where there are any: what reaches a child of the root view may
-            // already have the bars taken out of it.
-            place(rootWindowInsets ?: insets)
+            // What reaches a child of the root view may already have the bars taken out of it,
+            // which the window's own never have: whichever keeps the hint clearer.
+            place(clearest(insets, rootWindowInsets))
         } catch (error: Throwable) {
             CatchDev.log("shake hint: placing it failed (${error.javaClass.simpleName})")
         }
         return super.onApplyWindowInsets(insets)
     }
+
+    /** Of two accounts of what covers the window's edges, the one that covers more at the bottom. */
+    private fun clearest(given: WindowInsets, root: WindowInsets?): WindowInsets =
+        if (root != null && keepClearOf(root).third >= keepClearOf(given).third) root else given
 
     private fun keepClear() {
         try {
@@ -177,12 +181,17 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
 
     /** Take it out of the window at once, with no animation. */
     fun detach() {
-        animate().cancel() // a cancelled animation doesn't run its end action
-        wiggle?.cancel()
-        wiggle = null
-        decor?.removeOnLayoutChangeListener(rootLaidOut)
-        decor = null
-        (parent as? ViewGroup)?.removeView(this)
+        try {
+            animate().cancel() // a cancelled animation doesn't run its end action
+            wiggle?.cancel()
+            wiggle = null
+            decor?.removeOnLayoutChangeListener(rootLaidOut)
+            decor = null
+        } finally {
+            // Whatever the tidying up came to, the hint leaves the window: one that stayed would
+            // be in the reporter's picture of it.
+            (parent as? ViewGroup)?.removeView(this)
+        }
     }
 
     /** Left, right and bottom of what covers the window's edges: system bars, cutout, keyboard. */
