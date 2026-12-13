@@ -288,7 +288,6 @@ internal class ShakeHint(
     private fun watchForADrawWithoutIt(window: View) {
         stopWatching()
         val removal = ++removals
-        stale = WeakReference(window)
         val frames = Choreographer.getInstance()
         var drawn = false
         val listener = ViewTreeObserver.OnDrawListener {
@@ -305,7 +304,17 @@ internal class ShakeHint(
                 // No frame to wait for: the surface goes on counting as showing the hint.
             }
         }
-        window.viewTreeObserver.addOnDrawListener(listener)
+        try {
+            window.viewTreeObserver.addOnDrawListener(listener)
+        } catch (error: Throwable) {
+            // The window is being drawn this moment, and takes no listener meanwhile. Nothing
+            // would ever say it was drawn again, so nothing is marked: two frames, as that draw
+            // and the next go by, and whoever waits goes on.
+            frames.postFrameCallback { frames.postFrameCallback { if (removal == removals) settled() } }
+            return
+        }
+        // Marked only now that something watches for the draw that takes the mark away.
+        stale = WeakReference(window)
         watching = WeakReference(window) to listener
         window.invalidate() // a draw is due anyway, the hint having left; this makes sure one is asked for
     }

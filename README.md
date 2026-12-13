@@ -298,7 +298,10 @@ The SDK still records activities by itself, so in such an app the trail can star
 `Application.ActivityLifecycleCallbacks`, which also tracks the foreground Activity). On a
 shake it captures the current window with **PixelCopy** (on Android 7, by drawing the view
 hierarchy), draws the app's other windows over it (dialogs, bottom sheets, menus and other
-pop-ups, each where it is on the screen), and opens a self-contained `ReporterActivity`. A video
+pop-ups, each where it is on the screen), and opens a self-contained `ReporterActivity`. When the "Shake to Report" hint was
+showing and the app was too busy to draw its window again within half a second, the screenshot is
+drawn from the app's views instead, as on Android 7: it lacks what only the GPU draws (a video, a
+map, a `SurfaceView`). A video
 or a map inside a dialog comes out blank; [CHANGELOG.md](CHANGELOG.md) has the other limits. If no screenshot can be taken (a secure screen, a secure
 dialog over any screen, or a capture that fails), the reporter says so where the screenshot would
 be. The reporter is dark when the screen it opens over is, the app's own night mode included

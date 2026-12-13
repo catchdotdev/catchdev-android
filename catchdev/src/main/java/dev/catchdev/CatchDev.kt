@@ -46,9 +46,6 @@ object CatchDev {
     private const val TAG = "CatchDev"
     private const val CAPTURE_WATCHDOG_MS = 8_000L
 
-    /** On the reporter's intent: which call to [presentReporter] it came of. */
-    internal const val EXTRA_PRESENT = "dev.catchdev.reporter.present"
-
     private val lock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val client = FeedbackClient()
@@ -531,7 +528,7 @@ object CatchDev {
                 activity.startActivity(
                     Intent(activity, ReporterActivity::class.java)
                         .putExtra(ReporterColors.EXTRA_DARK, dark)
-                        .putExtra(EXTRA_PRESENT, present),
+                        .putExtra(ReporterRequest.EXTRA_PRESENT, present),
                 )
             } catch (e: Exception) {
                 pendingScreenshot = null
@@ -949,7 +946,7 @@ object CatchDev {
                         // nobody asked for now (Android made it again after ending the process).
                         // The watchdog of the call it came of has nothing left to watch. A
                         // reporter that came of an earlier call, late, leaves this one's alone.
-                        val cameOf = activity.intent?.getIntExtra(EXTRA_PRESENT, 0) ?: 0
+                        val cameOf = activity.intent?.getIntExtra(ReporterRequest.EXTRA_PRESENT, 0) ?: 0
                         val watchdog = synchronized(lock) {
                             reporterAlive = true
                             presenting = true
@@ -1052,7 +1049,8 @@ object CatchDev {
                 shakeHintInterval,
                 appearance,
                 reporterOpen = presenting || reporterAlive,
-                onScreen = startedActivities > 0,
+                // In a rotation no activity is started for a moment, and the app is on screen all the same.
+                onScreen = startedActivities > 0 || remakingActivities,
             )
         }
     }
@@ -1065,4 +1063,10 @@ object CatchDev {
             shakeHint.refresh()
         }
     }
+}
+
+/** What a request for the reporter puts on the reporter's intent. */
+internal object ReporterRequest {
+    /** Which call to `presentReporter` the reporter came of. */
+    const val EXTRA_PRESENT = "dev.catchdev.reporter.present"
 }

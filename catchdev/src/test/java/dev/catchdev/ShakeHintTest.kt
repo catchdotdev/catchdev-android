@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.accessibility.AccessibilityManager
 import android.widget.Button
@@ -771,6 +772,72 @@ class ShakeHintTest {
         }
     }
 
+    /** Once the window has been drawn, nothing of the hint's listens to its drawing any more. */
+    @Test
+    fun theWindowIsNotListenedToOnceItWasDrawnWithoutTheHint() {
+        firstLaunchShowsTheHint()
+        val window = phoneFront().window.decorView
+        pass(1_000)
+        val before = drawListeners(window)
+
+        CatchDev.shakeHint.whenGone { }
+        assertEquals("listening for the draw", before + 1, drawListeners(window))
+        window.viewTreeObserver.dispatchOnDraw()
+        pass(50)
+        assertEquals("no longer listening", before, drawListeners(window))
+    }
+
+    /** And when the wait was given up, the listener stays for the draw that will come, and goes after it. */
+    @Test
+    fun aWindowDrawnAfterTheWaitWasGivenUpIsNotListenedToAfterThat() {
+        firstLaunchShowsTheHint()
+        val window = phoneFront().window.decorView
+        pass(1_000)
+        val before = drawListeners(window)
+
+        CatchDev.shakeHint.whenGone { }
+        pass(600) // given up
+        assertEquals(before + 1, drawListeners(window))
+        window.viewTreeObserver.dispatchOnDraw()
+        pass(50)
+        assertEquals(before, drawListeners(window))
+        assertFalse(CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(phoneFront()))
+    }
+
+    /**
+     * A window takes no draw listener while it is being drawn. A hint taken away at that moment
+     * leaves no mark that nothing would ever take away: the reporter goes on two frames later, and
+     * pictures of that window are taken as ever.
+     */
+    @Test
+    fun aHintTakenAwayWhileItsWindowIsDrawnLeavesNoMarkBehind() {
+        firstLaunchShowsTheHint()
+        val front = phoneFront()
+        val window = front.window.decorView
+        pass(1_000)
+        var wentOn = false
+        var refused = false
+        val duringTheDraw = object : ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                refused = runCatching { window.viewTreeObserver.addOnDrawListener { } }.isFailure
+                CatchDev.shakeHint.whenGone { wentOn = true }
+            }
+        }
+        window.viewTreeObserver.addOnDrawListener(duringTheDraw)
+        window.viewTreeObserver.dispatchOnDraw()
+        window.viewTreeObserver.removeOnDrawListener(duringTheDraw)
+
+        assertTrue("the window takes no listener while it is drawn", refused)
+        assertFalse("no mark", CatchDev.shakeHint.mayStillBeOnTheSurfaceOf(front))
+        pass(100)
+        assertTrue("the reporter goes on after two frames", wentOn)
+    }
+
+    private fun drawListeners(window: View): Int {
+        val field = ViewTreeObserver::class.java.getDeclaredField("mOnDrawListeners").apply { isAccessible = true }
+        return (field.get(window.viewTreeObserver) as? List<*>)?.size ?: 0
+    }
+
     /**
      * The app holds its window's drawing back, and the reporter is asked for while the hint shows.
      * After half a second the reporter goes on, with the hint still on the screen: its picture is
@@ -1141,6 +1208,31 @@ class ShakeHintTest {
             assertEquals("asked for in the background", listOf("ck_test_key"), asked.map { it.getHeader("x-access-token") })
         }
         settle()
+        assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
+    }
+
+    /**
+     * A rotation is not leaving the screen: for a moment no activity is started, and a first
+     * request that ends just then is followed by the other key's all the same.
+     */
+    @Test
+    fun anotherKeysConfigIsAskedForWhenTheFirstRequestEndsInARotation() {
+        val arrive = CountDownLatch(1)
+        answer = {
+            arrive.await(20, TimeUnit.SECONDS)
+            config(""""enabled":true""")
+        }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        while (asked.isEmpty()) Thread.sleep(5) // the first key's request is with the backend
+        phone.startSdk(key = "ck_another_key")
+
+        phone.rotate {
+            // The old activity is stopped and this one not started yet.
+            arrive.countDown()
+            CatchDev.shakeHint.awaitIdleForTesting()
+        }
+        pass(0)
         assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
     }
 
