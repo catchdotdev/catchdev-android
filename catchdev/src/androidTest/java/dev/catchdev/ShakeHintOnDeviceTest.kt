@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.StrictMode
 import android.os.SystemClock
 import android.view.Choreographer
@@ -41,9 +42,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.AssumptionViolatedException
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -69,6 +74,35 @@ class ShakeHintOnDeviceTest {
     @Volatile
     private var answer: () -> MockResponse = { MockResponse().setBody("""{"shakeHint":{"enabled":true}}""") }
     private val asked = CopyOnWriteArrayList<RecordedRequest>()
+
+    /**
+     * A test that fails says which window had the focus then. On a slow emulator a dialog of the
+     * system's ("... isn't responding") can take it from the app, and every test that taps or
+     * reads a view after that fails with no word of why.
+     */
+    @get:Rule
+    val whatHadTheFocus = TestRule { base, _ ->
+        object : Statement() {
+            override fun evaluate() {
+                try {
+                    base.evaluate()
+                } catch (failure: AssumptionViolatedException) {
+                    throw failure
+                } catch (failure: Throwable) {
+                    throw AssertionError("${failure.message}\n[the window in focus when this failed: ${windowInFocus()}]", failure)
+                }
+            }
+        }
+    }
+
+    private fun windowInFocus(): String = try {
+        val out = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys window")
+        ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().useLines { lines ->
+            lines.filter { "mCurrentFocus" in it || "mFocusedApp" in it }.joinToString("; ") { it.trim() }
+        }
+    } catch (error: Throwable) {
+        "unknown (${error.javaClass.simpleName})"
+    }
 
     @Before
     fun setUp() {
