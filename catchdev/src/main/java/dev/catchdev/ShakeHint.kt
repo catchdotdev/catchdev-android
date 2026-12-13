@@ -3,8 +3,11 @@ package dev.catchdev
 import android.app.Activity
 import android.content.Context
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Choreographer
+import android.view.accessibility.AccessibilityManager
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -12,24 +15,35 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * Decides when the "Shake to Report" hint shows, and keeps its config fresh.
  *
- * **Shown** about a second after an activity of the app's comes to the front (or after the first
- * config arrives while one is there), for about four seconds, when all of this holds
- * ([Conditions], and the file [ShakeHintStore] keeps):
- * the SDK is started; shake to report and the hint are both on; a config has been fetched for
- * this key and endpoint, and says `enabled`; the hint is due ([isDue]); the reporter is not open.
+ * **Shown** about a second after an activity of the app's comes to the front (or when the first
+ * config arrives while one is there, if that is later), for about four seconds, when all of this
+ * holds ([Conditions], and what [ShakeHintStore] keeps): the SDK is started; shake to report and
+ * the hint are both on, and the device can be shaken; a config has been fetched for this key and
+ * endpoint, and says `enabled`; the hint is due ([isDue]); the reporter is not open; and the
+ * activity is a screen of the app's, not a dialog ([mayHost]).
+ *
+ * **Counted as shown** once it has been in place for [SEEN_MS], or was tapped. One that its screen
+ * took away before that (a splash screen that moves on, a rotation) was seen by nobody: it stays
+ * due and comes up on the next screen. After [MAX_ATTEMPTS] such hints there are no more in this
+ * process.
  *
  * **The config** is fetched off the main thread, one request at a time, when there is none for
  * this key and endpoint or the one there is older than a day ([isStale]). It is asked for when
  * the app comes to the foreground, and at `start` when the app is there already; never in the
- * background, where no hint could show. A request that fails is not repeated: the next time the
- * app comes to the foreground asks again, and what was fetched before stays in use meanwhile.
+ * background, where no hint could show. After a request that failed, the same key and endpoint
+ * are not asked again in this process for [RETRY_MS], or for as long as the answer's
+ * `retry-after` asks, up to a day: what was fetched before stays in use meanwhile.
  *
  * **Never in a screenshot.** The hint is in the app's own window, which is what the reporter
  * takes a picture of. [whenGone] takes it out and waits until the window has been drawn without
  * it: a view that was removed is still in the picture until then.
  *
+ * **Nothing here may throw into the host app.** The hint is an extra. Whatever goes wrong while
+ * it is built, shown or taken away (a host whose resources fail, a window in a state nobody
+ * thought of) is caught, logged, and ends with no hint: see [guarded].
+ *
  * Threads: what touches a view or [front] runs on the main thread, and says so. Disk and network
- * run on [background]. The rest is guarded by [lock].
+ * run on [background], never on the thread that calls `start`. The rest is guarded by [lock].
  */
 internal class ShakeHint(
     /** What the SDK is set to now, or null when no hint may show: not started, or switched off. */
@@ -45,138 +59,251 @@ internal class ShakeHint(
         val reporterOpen: Boolean,
     )
 
+    /** A request for a config that failed at [at]: the same one is not made again for [waitMs]. */
+    private class Failure(val at: Long, val waitMs: Long) {
+        /** A clock set back since ends the wait: it could otherwise last years. */
+        fun holdsAt(now: Long): Boolean = now >= at && now - at < waitMs
+    }
+
+    /** A config this process fetched and has not written to the file: it is being written, or could not be. */
+    private class Fetched(val destination: Destination, val config: ShakeHintConfig, val at: Long)
+
     /** Wall-clock time: what "a day old" and "seven days ago" are measured by. A test's way in. */
     @Volatile
     var clock: () -> Long = System::currentTimeMillis
 
-    /** How long the hint stays once it has slid in. A test that has to tap it gives it longer. */
+    /**
+     * How long the hint stays once it has slid in, for someone who needs no longer
+     * ([stayMs]). A test that has to tap it gives it longer.
+     */
     @Volatile
     var visibleMs = VISIBLE_MS
 
     private val http = Http()
     private val main = Handler(Looper.getMainLooper())
 
-    /** Threads that end when idle, so the SDK keeps none for a request made once a day. */
+    /**
+     * The hint's own threads, which end when idle, so the SDK keeps none for a request made once
+     * a day. Not the outbox's thread: a look at the hint's file would wait there behind an upload.
+     */
     private val background = Executors.newCachedThreadPool { work ->
         Thread(work, "catchdev-shake-hint").apply { isDaemon = true }
     }
 
     private val lock = Any()
+    private var context: Context? = null
+
+    /** Made on a background thread: finding the file's directory reads the disk. */
     private var store: ShakeHintStore? = null
     private var refreshing = false
+    private val failures = HashMap<Destination, Failure>()
+    private var fetched: Fetched? = null
+
+    /** When the hint was counted as shown, while the file does not say so: it is being written, or could not be. */
+    private var shownAt: Long? = null
 
     /** With an interval of 0 the hint shows once per process, however often the app comes back. */
     private var shownThisProcess = false
 
+    /** Hints of this process that nobody saw: taken away before they counted as shown, or failed. */
+    private var attempts = 0
+
     // Main thread only.
     private var front: WeakReference<Activity>? = null
+    private var resumedAt = 0L
     private var view: ShakeHintView? = null
+
+    /** Whether [view] has been counted as shown. */
+    private var counted = false
     private var pendingLook: Runnable? = null
-    private val hide = Runnable { view?.slideOut { remove() } }
+    private val seen = Runnable { guarded("counting it as shown") { if (view != null) countAsShown() } }
+    private val hide = Runnable {
+        guarded("hiding") {
+            val shown = view ?: return@guarded
+            countAsShown() // it stayed its whole time, however short a test made that
+            shown.slideOut { guarded("hiding") { remove() } }
+        }
+    }
     private var settling = false
+    private val settleAnyway = Runnable { settled() }
     private val waitingForItGone = ArrayList<() -> Unit>()
 
-    /** `start` was called: [context] is where the hint's file is. */
-    fun started(context: Context) = synchronized(lock) { store = ShakeHintStore(ShakeHintStore.file(context)) }
+    /** `start` was called. [context] is where the hint's file is; nothing is read here. */
+    fun started(context: Context) = synchronized(lock) {
+        this.context = context
+        store = null
+    }
 
     /**
      * Fetch the config if there is none for the current key and endpoint, or it is a day old.
-     * From any thread. Does nothing while a fetch is under way.
+     * From any thread. Does nothing while a fetch is under way, or within the wait after one
+     * that failed.
      */
     fun refresh() {
-        val asked = conditions() ?: return
-        val store = synchronized(lock) {
-            if (refreshing) return
-            (store ?: return).also { refreshing = true }
-        }
-        val destination = asked.configuration.destination
-        inBackground {
-            try {
-                if (isStale(store.read(), destination, clock())) {
-                    val config = ShakeHintConfig.fetch(http, asked.configuration)
-                    store.saveConfig(destination, config, clock())
-                    CatchDev.log("shake hint: fetched its config (enabled: ${config.enabled})")
-                }
-            } catch (error: Throwable) {
-                CatchDev.log("shake hint: its config could not be fetched (${failureKind(error)}); the next return to the app asks again")
-            } finally {
-                synchronized(lock) { refreshing = false }
+        try {
+            val asked = conditions() ?: return
+            val destination = asked.configuration.destination
+            val now = clock()
+            synchronized(lock) {
+                if (context == null || refreshing) return
+                if (failures[destination]?.holdsAt(now) == true) return
+                refreshing = true
             }
-            // `start` switched to another key or endpoint meanwhile: that one has had no turn.
-            val now = conditions()
-            if (now != null && now.configuration.destination != destination) refresh() else main.post(::lookSoon)
+            val began = inBackground {
+                try {
+                    val store = store()
+                    if (store != null && isStale(known(store), destination, clock())) {
+                        val config = ShakeHintConfig.fetch(http, asked.configuration)
+                        val at = clock()
+                        val answer = Fetched(destination, config, at)
+                        synchronized(lock) {
+                            fetched = answer
+                            failures.remove(destination)
+                        }
+                        // Written, the file says it. Not written (a full disk), memory goes on saying it.
+                        if (store.saveConfig(destination, config, at)) {
+                            synchronized(lock) { if (fetched === answer) fetched = null }
+                        }
+                        CatchDev.log("shake hint: fetched its config (enabled: ${config.enabled})")
+                    }
+                } catch (error: Throwable) {
+                    val wait = waitAfter(error)
+                    synchronized(lock) {
+                        if (failures.size >= MAX_FAILURES_KEPT) failures.clear()
+                        failures[destination] = Failure(clock(), wait)
+                    }
+                    CatchDev.log(
+                        "shake hint: its config could not be fetched (${failureKind(error)}); " +
+                            "not asking again for ${wait / 60_000} minutes",
+                    )
+                } finally {
+                    synchronized(lock) { refreshing = false }
+                }
+                // `start` switched to another key or endpoint meanwhile: that one has had no turn.
+                val current = conditions()
+                if (current != null && current.configuration.destination != destination) {
+                    refresh()
+                } else {
+                    main.post { guarded("looking") { lookSoon() } }
+                }
+            }
+            if (!began) synchronized(lock) { refreshing = false }
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: refreshing failed (${error.javaClass.simpleName})")
         }
     }
 
     /** Main thread: [activity], one of the app's, came to the front. */
-    fun resumed(activity: Activity) {
+    fun resumed(activity: Activity) = guarded("a screen coming to the front") {
         front = WeakReference(activity)
+        resumedAt = SystemClock.uptimeMillis()
         lookSoon()
     }
 
     /** Main thread: [activity] left the front, or is gone. The hint goes with it, at once. */
-    fun left(activity: Activity) {
+    fun left(activity: Activity) = guarded("a screen leaving") {
         // With two of the app's screens side by side, the hint may be in the one that is not [front].
         if (view?.context === activity) remove()
-        if (front?.get() !== activity) return
+        if (front?.get() !== activity) return@guarded
         front = null
         pendingLook?.let(main::removeCallbacks)
         pendingLook = null
         remove()
     }
 
-    /** Main thread: take the hint out now, with no animation. Used when it is switched off, too. */
+    /**
+     * Main thread: take the hint out now, with no animation. Used when it is switched off, too.
+     * Never throws: this is also what a failure anywhere else ends with.
+     */
     fun remove() {
-        main.removeCallbacks(hide)
-        val shown = view ?: return
-        view = null
-        shown.detach()
-        // Two frames: the first one's callbacks run before the window is drawn without the hint,
-        // the second one's after that drawing was handed over. A copy of the window asked for
-        // from then on comes after it.
-        settling = true
-        val frames = Choreographer.getInstance()
-        frames.postFrameCallback {
-            frames.postFrameCallback {
-                settling = false
-                val waiting = waitingForItGone.toList()
-                waitingForItGone.clear()
-                waiting.forEach { it() }
+        try {
+            main.removeCallbacks(hide)
+            main.removeCallbacks(seen)
+            val shown = view ?: return
+            view = null
+            if (!counted) synchronized(lock) { attempts++ } // nobody saw it
+            // Two frames: the first one's callbacks run before the window is drawn without the hint,
+            // the second one's after that drawing was handed over. A copy of the window asked for
+            // from then on comes after it.
+            settling = true
+            try {
+                shown.detach()
+                // Frames stop coming while the display is off. Whoever waits is not kept for them.
+                main.postDelayed(settleAnyway, SETTLE_AT_MOST_MS)
+                val frames = Choreographer.getInstance()
+                frames.postFrameCallback {
+                    try {
+                        frames.postFrameCallback { settled() }
+                    } catch (error: Throwable) {
+                        settled()
+                    }
+                }
+            } catch (error: Throwable) {
+                CatchDev.log("shake hint: taking it away failed (${error.javaClass.simpleName})")
+                settled()
+            }
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: taking it away failed (${error.javaClass.simpleName})")
+        }
+    }
+
+    /** The window has been drawn without the hint: whoever waited for that goes on. */
+    private fun settled() {
+        if (!settling) return
+        main.removeCallbacks(settleAnyway)
+        settling = false
+        val waiting = waitingForItGone.toList()
+        waitingForItGone.clear()
+        for (action in waiting) {
+            try {
+                action()
+            } catch (error: Throwable) {
+                CatchDev.log("shake hint: what waited for it to be gone failed (${error.javaClass.simpleName})")
             }
         }
     }
 
     /**
      * Main thread: run [action] once the hint is out of the window and out of what is drawn of it.
-     * At once when no hint was showing.
+     * At once when no hint was showing. A hint that was showing counts as shown: the reporter is
+     * opening, which is all the hint was there to say.
      */
     fun whenGone(action: () -> Unit) {
+        guarded("making way for the reporter") { if (view != null) countAsShown() }
         remove()
         if (settling) waitingForItGone += action else action()
     }
 
-    /** Main thread: look in [SHOW_DELAY_MS] whether to show the hint, unless that is arranged or it shows. */
+    /**
+     * Main thread: look whether to show the hint, once [SHOW_DELAY_MS] have passed since the
+     * screen came to the front, unless that is arranged or it shows. When a config arrives later
+     * than that, the look is at once: the second is counted from the screen, not from the answer.
+     */
     private fun lookSoon() {
         if (pendingLook != null || view != null || front?.get() == null) return
         val look = Runnable {
             pendingLook = null
-            look()
+            guarded("looking") { look() }
         }
         pendingLook = look
-        main.postDelayed(look, SHOW_DELAY_MS)
+        val inFrontFor = SystemClock.uptimeMillis() - resumedAt
+        main.postDelayed(look, (SHOW_DELAY_MS - inFrontFor).coerceIn(0, SHOW_DELAY_MS))
     }
 
     private fun look() {
         val activity = front?.get() ?: return
         val now = conditions() ?: return
-        if (now.reporterOpen) return
-        val store = synchronized(lock) { store } ?: return
+        if (now.reporterOpen || !mayHost(activity)) return
         inBackground {
-            val saved = store.read()
+            val store = store() ?: return@inBackground
+            val saved = known(store)
             val config = saved.configFor(now.configuration.destination)
-            val shownBefore = synchronized(lock) { shownThisProcess }
-            if (config?.enabled == true && isDue(saved.lastShownAt, clock(), now.intervalDays, shownBefore)) {
-                main.post { show(activity, config) }
+            val (shownBefore, tried) = synchronized(lock) { shownThisProcess to attempts }
+            if (config?.enabled == true &&
+                tried < MAX_ATTEMPTS &&
+                isDue(saved.lastShownAt, clock(), now.intervalDays, shownBefore)
+            ) {
+                main.post { guarded("showing") { show(activity, config) } }
             }
         }
     }
@@ -184,25 +311,105 @@ internal class ShakeHint(
     /** Main thread. Things may have changed since [look] read the file: look again at what is in memory. */
     private fun show(activity: Activity, config: ShakeHintConfig) {
         val now = conditions() ?: return
-        if (now.reporterOpen || view != null || front?.get() !== activity) return
-        val hint = ShakeHintView(activity, config, ReporterColors.darkFor(activity, now.appearance))
-        hint.setOnClickListener {
-            // Out of the window before the reporter takes its picture of it.
-            remove()
-            onTap()
+        if (now.reporterOpen || view != null || front?.get() !== activity || !mayHost(activity)) return
+        if (synchronized(lock) { attempts } >= MAX_ATTEMPTS) return
+        var hint: ShakeHintView? = null
+        try {
+            hint = ShakeHintView(activity, config, ReporterColors.darkFor(activity, now.appearance))
+            hint.setOnClickListener {
+                guarded("its tap") {
+                    countAsShown()
+                    remove() // out of the window before the reporter takes its picture of it
+                    onTap()
+                }
+            }
+            if (!hint.attach(activity)) return
+            view = hint
+            counted = false
+            main.postDelayed(seen, ShakeHintView.SLIDE_MS + SEEN_MS)
+            main.postDelayed(hide, ShakeHintView.SLIDE_MS + stayMs(activity))
+            CatchDev.log("shake hint: shown")
+        } catch (error: Throwable) {
+            if (view == null) {
+                // A hint that could not be built is a try all the same: a screen that fails once fails again.
+                synchronized(lock) { attempts++ }
+                try {
+                    hint?.detach()
+                } catch (again: Throwable) {
+                    // It is not in the window, or can't be taken out: nothing more to do.
+                }
+            }
+            throw error // to [guarded], which logs it and takes away what is there
         }
-        if (!hint.attach(activity)) return
-        view = hint
-        synchronized(lock) { shownThisProcess = true }
-        val at = clock()
-        val store = synchronized(lock) { store }
-        inBackground { store?.saveShown(at) }
-        main.postDelayed(hide, ShakeHintView.SLIDE_MS + visibleMs)
-        CatchDev.log("shake hint: shown")
     }
 
-    /** On a background thread. Nothing it throws may reach the host app. */
-    private fun inBackground(work: () -> Unit) {
+    /** Main thread: the hint that shows was seen. From now it is not due before the interval has passed. */
+    private fun countAsShown() {
+        if (counted) return
+        counted = true
+        val at = clock()
+        synchronized(lock) {
+            shownThisProcess = true
+            shownAt = at
+        }
+        inBackground {
+            // Written, the file says it. Not written (a full disk), memory goes on saying it.
+            if (store()?.saveShown(at) == true) synchronized(lock) { if (shownAt == at) shownAt = null }
+        }
+    }
+
+    /**
+     * How long the hint stays: [visibleMs], or longer for someone who has told Android they need
+     * longer to read and to reach a control (Settings, Accessibility, Time to take action, which
+     * TalkBack and Switch Access users set). Android 10 and later.
+     */
+    private fun stayMs(context: Context): Long {
+        val usual = visibleMs
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return usual
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return usual
+        val content = AccessibilityManager.FLAG_CONTENT_ICONS or
+            AccessibilityManager.FLAG_CONTENT_TEXT or
+            AccessibilityManager.FLAG_CONTENT_CONTROLS
+        val recommended = manager.getRecommendedTimeoutMillis(usual.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), content)
+        return recommended.toLong().coerceAtLeast(usual)
+    }
+
+    /**
+     * What is known now: the file, with what this process has not written to it. On a background
+     * thread.
+     */
+    private fun known(store: ShakeHintStore): ShakeHintStore.Saved {
+        // Memory first: what leaves memory meanwhile has been written, and is in the file read after.
+        val (memory, shownInMemory) = synchronized(lock) { fetched to shownAt }
+        val file = store.read()
+        val shown = listOfNotNull(file.lastShownAt, shownInMemory).maxOrNull()
+        return if (memory != null) {
+            ShakeHintStore.Saved(memory.destination, memory.at, memory.config, shown)
+        } else {
+            ShakeHintStore.Saved(file.destination, file.fetchedAt, file.config, shown)
+        }
+    }
+
+    /** On a background thread: the hint's file, or null before `start`. */
+    private fun store(): ShakeHintStore? = synchronized(lock) {
+        store ?: context?.let { ShakeHintStore(ShakeHintStore.file(it)) }?.also { store = it }
+    }
+
+    /**
+     * Main thread: run [body]; whatever it throws ends here, with the hint taken away. A hint
+     * that fails must cost the host app nothing but the hint.
+     */
+    private inline fun guarded(doing: String, body: () -> Unit) {
+        try {
+            body()
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: $doing failed (${error.javaClass.simpleName}); no hint")
+            remove()
+        }
+    }
+
+    /** On a background thread. Nothing it throws may reach the host app. False when no thread took it. */
+    private fun inBackground(work: () -> Unit): Boolean {
         busy.incrementAndGet()
         try {
             background.execute {
@@ -214,9 +421,11 @@ internal class ShakeHint(
                     busy.decrementAndGet()
                 }
             }
+            return true
         } catch (error: Throwable) {
             busy.decrementAndGet()
             CatchDev.log("shake hint: ${error.javaClass.simpleName}")
+            return false
         }
     }
 
@@ -230,11 +439,21 @@ internal class ShakeHint(
         check(busy.get() == 0) { "the shake hint's background work did not finish" }
     }
 
-    /** Test hook: as in a new process, before `start`. The file stays. */
+    /** Test hook: as in a new process, before `start`. The file stays. On the main thread. */
     fun forgetForTesting() {
+        front = null
+        view = null
+        pendingLook = null
+        settling = false
+        waitingForItGone.clear()
         synchronized(lock) {
+            context = null
             store = null
+            failures.clear()
+            fetched = null
+            shownAt = null
             shownThisProcess = false
+            attempts = 0
         }
     }
 
@@ -247,7 +466,46 @@ internal class ShakeHint(
     companion object {
         const val SHOW_DELAY_MS = 1_000L
         const val VISIBLE_MS = 4_000L
+
+        /** How long a hint has to be in place before it counts as shown. */
+        const val SEEN_MS = 1_000L
+
+        /** After this many hints that nobody saw, a process puts up no more. */
+        const val MAX_ATTEMPTS = 3
+
+        /** After a request that failed, how long before the next, when the answer asks for no longer. */
+        const val RETRY_MS = 60 * 60 * 1_000L
         private const val DAY_MS = 24 * 60 * 60 * 1_000L
+        private const val MAX_FAILURES_KEPT = 8
+
+        /** Two frames are some 30 ms. The reporter waits no longer than this for them. */
+        private const val SETTLE_AT_MOST_MS = 500L
+
+        /**
+         * Whether [activity] is a screen the hint may be put on: one of the app's, that fills its
+         * window. A dialog-themed activity is a small floating window, and its bottom corner is
+         * where its buttons are.
+         */
+        fun mayHost(activity: Activity): Boolean {
+            if (activity is ReporterActivity || activity is AnnotateActivity) return false
+            val window = activity.window ?: return false
+            return !window.isFloating
+        }
+
+        /**
+         * How long to leave the backend alone after [error]: [RETRY_MS], or what its `retry-after`
+         * asks in whole seconds when that is longer, and never more than a day.
+         */
+        fun waitAfter(error: Throwable): Long {
+            val header = (error as? CatchDevError.Server)?.retryAfter?.trim().orEmpty()
+            val asked =
+                if (header.isEmpty() || header.any { it !in '0'..'9' }) {
+                    0
+                } else {
+                    (header.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(DAY_MS / 1_000) * 1_000
+                }
+            return asked.coerceIn(RETRY_MS, DAY_MS)
+        }
 
         /**
          * Whether to fetch: no config for [destination], or one fetched a day ago or more. One

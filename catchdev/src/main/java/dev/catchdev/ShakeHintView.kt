@@ -85,29 +85,41 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
 
     override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
 
+    /** The window's root view while the hint is in it. */
+    private var decor: FrameLayout? = null
+
+    /** The root view was laid out again: what covers its edges may have changed (a keyboard, a bar hidden). */
+    private val rootLaidOut = OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        // After the layout that is under way, which a change made now would be too late for.
+        post { keepClear() }
+    }
+
     /**
      * Put it in [activity]'s window and slide it in from the end edge. False, with nothing added,
      * when the window isn't one it can be put in (none, or not laid out yet).
      *
      * It goes in the window's root view, which is the whole window whether or not the app draws
-     * edge to edge, and keeps clear of the system bars, the cutout and the keyboard by itself.
+     * edge to edge, and keeps clear of the system bars, the cutout and the keyboard by itself,
+     * also when they change while it shows ([place]).
      * With animations turned off on the device, Android ends each one as it starts: the hint
      * simply appears.
      */
     fun attach(activity: Activity): Boolean {
         val decor = activity.window?.decorView as? FrameLayout ?: return false
         val insets = decor.rootWindowInsets ?: return false
-        val (left, right, bottom) = keepClearOf(insets)
-        val margin = dp(MARGIN_DP)
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END,
         )
-        // The view is taller than the capsule it draws: the margin is the capsule's.
-        params.setMargins(left + margin, 0, right + margin, bottom + margin - dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2)
+        layoutParams = params
+        place(insets)
         decor.addView(this, params)
+        this.decor = decor
+        decor.addOnLayoutChangeListener(rootLaidOut)
 
+        val (left, right, _) = keepClearOf(insets)
+        val margin = dp(MARGIN_DP)
         measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val rightToLeft = decor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val distance = (measuredWidth + margin + if (rightToLeft) left else right).toFloat()
@@ -123,6 +135,41 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         return true
     }
 
+    /**
+     * Set its margins so that it is [MARGIN_DP] inside whatever [insets] say covers the window's
+     * edges. Does nothing when they are what they were.
+     */
+    fun place(insets: WindowInsets) {
+        val params = layoutParams as? FrameLayout.LayoutParams ?: return
+        val (left, right, bottom) = keepClearOf(insets)
+        val margin = dp(MARGIN_DP)
+        // The view is taller than the capsule it draws: the margin is the capsule's.
+        val below = bottom + margin - dp(TOUCH_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
+        if (params.leftMargin == left + margin && params.rightMargin == right + margin && params.bottomMargin == below) return
+        params.setMargins(left + margin, 0, right + margin, below)
+        if (parent != null) layoutParams = params // asks for a layout
+    }
+
+    /** Android tells the window's views that what covers its edges changed. Nothing is taken from the others. */
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        try {
+            // The window's own, where there are any: what reaches a child of the root view may
+            // already have the bars taken out of it.
+            place(rootWindowInsets ?: insets)
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: placing it failed (${error.javaClass.simpleName})")
+        }
+        return super.onApplyWindowInsets(insets)
+    }
+
+    private fun keepClear() {
+        try {
+            if (parent != null) rootWindowInsets?.let(::place)
+        } catch (error: Throwable) {
+            CatchDev.log("shake hint: placing it failed (${error.javaClass.simpleName})")
+        }
+    }
+
     /** Slide it back out; [then] runs once it is out, unless [detach] came first. */
     fun slideOut(then: () -> Unit) {
         animate().translationX(offScreen).setDuration(SLIDE_MS).withEndAction(then).start()
@@ -133,6 +180,8 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         animate().cancel() // a cancelled animation doesn't run its end action
         wiggle?.cancel()
         wiggle = null
+        decor?.removeOnLayoutChangeListener(rootLaidOut)
+        decor = null
         (parent as? ViewGroup)?.removeView(this)
     }
 

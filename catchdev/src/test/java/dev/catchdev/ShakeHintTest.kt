@@ -1,6 +1,12 @@
 package dev.catchdev
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.graphics.Insets
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
@@ -9,7 +15,10 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -28,11 +37,16 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSensor
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * The "Shake to Report" hint in an app: when it shows, when it doesn't, how it looks, and what a
@@ -49,6 +63,9 @@ class ShakeHintTest {
     val phone = Phone()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
+    /** A phone can be shaken. Robolectric's has no sensors until it is given one. */
+    private val accelerometer: Sensor = ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER)
 
     /** What the backend answers a request for the config with. */
     @Volatile
@@ -72,6 +89,7 @@ class ShakeHintTest {
         }
         CatchDev.shakeHint.clock = { now }
         CatchDev.isShakeHintEnabled = true // off in every other unit test: see UnitTestApp
+        shadowOf(context.getSystemService(Context.SENSOR_SERVICE) as SensorManager).addSensor(accelerometer)
     }
 
     @After
@@ -127,20 +145,605 @@ class ShakeHintTest {
 
     @Test
     fun withoutAConfigThereIsNoHint() {
-        answer = { MockResponse().setResponseCode(401) }
+        for (failure in listOf(401, 404, 429, 500)) {
+            asked.clear()
+            answer = { MockResponse().setResponseCode(failure) }
+            // Each in a launch of its own, on a device that has no config.
+            CatchDev.stopForTesting()
+            phone.startSdk()
+            phone.open(CafesActivity::class)
+            settle()
+            assertNull("the backend answered $failure", hint())
+            pass(60_000)
+            CatchDev.shakeHint.awaitIdleForTesting()
+            assertEquals("asked once, and not again", 1, asked.size)
+        }
+    }
+
+    // MARK: - A backend that fails
+
+    /**
+     * A failed request keeps nothing, so nothing on the device says "asked today". What stops the
+     * SDK asking at every return to the app is kept in memory: after a failure, not again for an
+     * hour in this run of the app.
+     */
+    @Test
+    fun aBackendThatFailsIsNotAskedAgainForAnHour() {
+        answer = { MockResponse().setResponseCode(500) }
         phone.startSdk()
         phone.open(CafesActivity::class)
         settle()
-        assertNull("the backend answered 401", hint())
-        for (failure in listOf(404, 429, 500)) {
-            answer = { MockResponse().setResponseCode(failure) }
+        repeat(10) {
+            now += 60_000
             phone.goHomeAndComeBack()
             settle()
-            assertNull("the backend answered $failure", hint())
         }
-        pass(60_000)
+        assertEquals("one launch and ten returns to the app in ten minutes", 1, asked.size)
+
+        now += 49 * 60_000 // 59 minutes after the failure
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals(1, asked.size)
+
+        now += 2 * 60_000
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals("an hour later", 2, asked.size)
+        assertNull(hint())
+
+        // And once it answers, the hint comes.
+        answer = { config(""""enabled":true""") }
+        now += 61 * 60_000
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals(3, asked.size)
+        assertNotNull(hint())
+    }
+
+    @Test
+    fun aBackendThatAsksForLongerIsLeftAloneForThatLong() {
+        answer = { MockResponse().setResponseCode(429).setHeader("retry-after", "7200") }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+
+        now += 119 * 60_000
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals("a minute short of the two hours it asked for", 1, asked.size)
+
+        now += 2 * 60_000
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals(2, asked.size)
+    }
+
+    /** The wait is one key's and endpoint's: an app that starts with another key is not kept waiting by the first. */
+    @Test
+    fun theWaitAfterAFailureIsNotAnotherKeys() {
+        answer = { MockResponse().setResponseCode(500) }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+        assertEquals(1, asked.size)
+
+        phone.startSdk(key = "ck_another_key")
+        settle()
+
+        assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
+    }
+
+    /**
+     * Turning the phone makes the screen again: for a moment the app has no screen started, which
+     * is how the SDK tells that an app came back. It did not, and nothing is asked.
+     */
+    @Test
+    fun turningThePhoneIsNotTheAppComingBack() {
+        answer = { MockResponse().setResponseCode(500) }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+        assertEquals(1, asked.size)
+
+        now += 2 * 60 * 60_000 // long after the wait: a return to the app would ask
+        repeat(5) {
+            phone.rotate()
+            settle()
+        }
+        assertEquals("five turns of the phone", 1, asked.size)
+
+        phone.goHomeAndComeBack()
+        settle()
+        assertEquals("and the app coming back does ask", 2, asked.size)
+    }
+
+    /** The disk is full: the config can't be kept. It is used all the same, and not fetched at every return. */
+    @Test
+    fun aConfigThatCouldNotBeWrittenIsUsedAndNotFetchedAgain() {
+        val file = ShakeHintStore.file(context)
+        file.parentFile!!.mkdirs()
+        assertTrue(File(file.path + ".tmp").mkdirs()) // a directory where the file is first written: no write succeeds
+        try {
+            val hint = firstLaunchShowsTheHint()
+            assertNull("nothing was written", ShakeHintStore(file).read().config)
+            pass(6_000)
+            assertNull(hint.parent)
+
+            repeat(5) {
+                now += 60_000
+                phone.goHomeAndComeBack()
+                settle()
+            }
+            assertEquals("fetched once", 1, asked.size)
+        } finally {
+            File(file.path + ".tmp").delete()
+        }
+    }
+
+    /**
+     * With no file to write, when the hint was shown is known only to this process, and that is
+     * enough for the interval to hold while it lives.
+     */
+    @Test
+    fun whenTheFileCannotBeWrittenTheHintStillShowsOnceInThisRunOfTheApp() {
+        val file = ShakeHintStore.file(context)
+        val hint = firstLaunchShowsTheHint() // the config is kept
+        assertNotNull(ShakeHintStore(file).read().config)
+        assertTrue(File(file.path + ".tmp").mkdirs()) // from here no write succeeds
+        try {
+            pass(6_000)
+            assertNull(hint.parent)
+            assertNull("when it was shown could not be written", ShakeHintStore(file).read().lastShownAt)
+
+            var shown = 0
+            repeat(5) {
+                now += 60_000
+                phone.open(CafeActivity::class)
+                settle()
+                if (hint() != null) shown++
+                pass(6_000)
+                phone.back()
+                settle()
+                if (hint() != null) shown++
+                pass(6_000)
+            }
+            assertEquals("hints in ten more screens, with an interval of seven days", 0, shown)
+        } finally {
+            File(file.path + ".tmp").delete()
+        }
+    }
+
+    /**
+     * What is kept in memory stands in for what could not be written, and for nothing else: the
+     * file is what the SDK knows. An app that clears its files starts the hint again.
+     */
+    @Test
+    fun onceWrittenTheFileIsWhatTheSdkGoesBy() {
+        val hint = firstLaunchShowsTheHint()
+        pass(6_000)
+        assertNull(hint.parent)
         CatchDev.shakeHint.awaitIdleForTesting()
-        assertEquals("asked once each time the app came to the front, and not again", 4, asked.size)
+        assertNotNull(ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+
+        assertTrue(ShakeHintStore.file(context).delete())
+        phone.goHomeAndComeBack()
+        settle()
+
+        assertEquals("asked again", 2, asked.size)
+        assertNotNull("and shown again", hint())
+    }
+
+    // MARK: - A hint nobody saw
+
+    /**
+     * A splash screen is in front for a moment and opens the app's first screen. A hint that had
+     * just slid in over it was seen by nobody: it comes up on the screen that follows, and
+     * only once it has been there for a second is it counted as shown.
+     */
+    @Test
+    fun aHintItsScreenTookAwayBeforeAnyoneSawItComesUpOnTheNextScreen() {
+        val onSplash = firstLaunchShowsTheHint() // it has only just slid in
+        phone.open(CafeActivity::class, inPlace = true) // the splash is over
+
+        assertNull("it does not follow the splash", onSplash.parent)
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertNull("not counted as shown", ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+
+        settle()
+        val hint = checkNotNull(hint()) { "no hint on the screen after the splash" }
+        assertSame(phoneFront(), hint.context)
+        pass(1_300) // slid in, and there for a second
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+    }
+
+    @Test
+    fun aHintCutShortByTurningThePhoneComesBack() {
+        firstLaunchShowsTheHint()
+        phone.rotate()
+        assertNull("gone with the screen that was turned", hint())
+
+        settle()
+        val hint = checkNotNull(hint()) { "no hint on the screen as it is now" }
+        assertSame(phoneFront(), hint.context)
+    }
+
+    /** It is not counted the moment it is put in the window, and it is once it has been in place for a second. */
+    @Test
+    fun aHintCountsAsShownOnceItHasBeenInPlaceForASecond() {
+        firstLaunchShowsTheHint() // it has slid in, and its phone has wiggled: under a second in place
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertNull(ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+
+        pass(400)
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+    }
+
+    /** Whoever taps it has seen it, however soon. */
+    @Test
+    fun aHintThatWasTappedCountsAsShownAtOnce() {
+        val hint = firstLaunchShowsTheHint()
+        hint.performClick()
+        CatchDev.shakeHint.awaitIdleForTesting()
+        assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+    }
+
+    /**
+     * An app that moves from screen to screen faster than a hint can be read must not have one
+     * sliding in on every screen for ever: three, and no more until the app is launched again.
+     */
+    @Test
+    fun afterThreeHintsCutShortThereAreNoMoreInThisRunOfTheApp() {
+        firstLaunchShowsTheHint()
+        for (attempt in 2..3) {
+            phone.open(if (attempt % 2 == 0) CafeActivity::class else CafesActivity::class, inPlace = true)
+            settle()
+            assertNotNull("hint $attempt", hint())
+        }
+        phone.open(CafeActivity::class, inPlace = true)
+        settle()
+        assertNull("a fourth", hint())
+        pass(10_000)
+        phone.goHomeAndComeBack()
+        settle()
+        assertNull("or later in the same run", hint())
+        assertNull("nobody saw one", ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
+
+        phone.loseTheProcessAndComeBack() // the next launch
+        settle()
+        assertNotNull(hint())
+    }
+
+    @Test
+    fun withAnIntervalOfZeroAHintCutShortComesBackToo() {
+        CatchDev.shakeHintIntervalDays = 0
+        firstLaunchShowsTheHint()
+        phone.open(CafeActivity::class, inPlace = true)
+        settle()
+        assertNotNull(hint())
+    }
+
+    // MARK: - Where it never shows
+
+    /**
+     * An activity with a dialog's theme is a small window that floats over the app, and its bottom
+     * corner is where its buttons are.
+     */
+    @Test
+    fun aScreenThatIsADialogGetsNoHint() {
+        phone.startSdk()
+        val dialog = phone.open(CafesActivity::class, aboveSuper = { setTheme(android.R.style.Theme_Material_Light_Dialog) })
+        assertTrue("the test's dialog is one", dialog.window.isFloating)
+        settle()
+        assertNull(hint())
+        assertNull(dialog.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+
+        // The app's next screen is a whole one, and the hint is still due.
+        phone.open(CafeActivity::class, inPlace = true)
+        settle()
+        assertNotNull(hint())
+    }
+
+    /** A television, a Chromebook, some tablets: there is no shake to report with, so nothing to say and nothing to ask. */
+    @Test
+    fun onADeviceThatCannotBeShakenThereIsNoHintAndNothingIsAsked() {
+        shadowOf(context.getSystemService(Context.SENSOR_SERVICE) as SensorManager).removeSensor(accelerometer)
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+        assertNull(hint())
+        assertEquals(0, asked.size)
+    }
+
+    /** The SDK's own screens are not the app's: the reporter is no place to say "Shake to Report". */
+    @Test
+    fun theSdksOwnScreensAreNotOnesTheHintLooksAt() {
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        CatchDev.shakeHint.awaitIdleForTesting() // the config is there, the hint's second is not over
+        phone.openTheReporterAndCancel { reporter ->
+            assertFalse("no screen for the hint", ShakeHint.mayHost(reporter))
+            assertNull("the hint takes no screen to be in front", CatchDev.shakeHint.frontForTesting())
+            settle()
+            pass(2_000)
+            assertNull(hint())
+            assertNull(reporter.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+        }
+    }
+
+    // MARK: - Nothing it does reaches the app
+
+    /** A screen whose resources fail for the SDK's string, as a broken resource merge or a plug-in framework's would. */
+    class BrokenResourcesActivity : HostActivity() {
+        @Suppress("DEPRECATION")
+        override fun getResources(): Resources {
+            val real = super.getResources()
+            return object : Resources(real.assets, real.displayMetrics, real.configuration) {
+                override fun getText(id: Int): CharSequence {
+                    if (id == R.string.catchdev_shake_hint) throw NotFoundException("String resource ID #0x${Integer.toHexString(id)}")
+                    return super.getText(id)
+                }
+            }
+        }
+    }
+
+    /**
+     * The hint is an extra. When it can't be built, the app gets no hint and no exception: this
+     * one would otherwise be thrown on the app's main thread, a second after the screen opened.
+     */
+    @Test
+    fun aHintThatCannotBeBuiltCostsTheAppNothingButTheHint() {
+        phone.startSdk()
+        val broken = phone.open(BrokenResourcesActivity::class)
+        settle() // throws what the main thread was thrown
+        assertNull(hint())
+        assertNull(broken.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+
+        // And not again and again: a screen that fails is tried three times in a run of the app.
+        repeat(5) {
+            phone.goHomeAndComeBack()
+            settle()
+        }
+        // The app's other screens are fine, but the three tries are used up.
+        phone.open(CafeActivity::class)
+        settle()
+        assertNull(hint())
+    }
+
+    /** The reporter must open whatever becomes of the hint: a shake while a hint shows waits for it to be gone. */
+    @Test
+    fun theReporterOpensThoughTheScreenWithTheHintIsGoneMeanwhile() {
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class)
+        phone.open(CafeActivity::class)
+        settle()
+        assertNotNull(hint())
+
+        CatchDev.presentReporter()
+        shadowOf(Looper.getMainLooper()).runOneTask() // the hint is out; the capture waits for two frames
+        phone.back() // the screen that had the hint is finished meanwhile
+        pass(1_000)
+
+        assertNull(hint())
+        assertSame(cafes, phoneFront())
+    }
+
+    /** No answer of a backend's, however wrong, is a config, and none is thrown at the app. */
+    @Test
+    fun noAnswerThatIsNotAConfigShowsAHint() {
+        val answers: List<Pair<String, () -> MockResponse>> = listOf(
+            "nested too deep to read" to { MockResponse().setBody("""{"shakeHint":""" + "[".repeat(60_000)) },
+            "objects too deep to read" to { MockResponse().setBody("""{"a":""".repeat(10_000) + "1" + "}".repeat(10_000)) },
+            "1 MB" to { MockResponse().setBody("""{"shakeHint":{"enabled":true,"x":"""" + "y".repeat(1_000_000) + """"}}""") },
+            "enabled as text" to { config(""""enabled":"true"""") },
+            "enabled as 1" to { config(""""enabled":1""") },
+            "enabled null" to { config(""""enabled":null""") },
+            "shakeHint null" to { MockResponse().setBody("""{"shakeHint":null}""") },
+            "shakeHint an array" to { MockResponse().setBody("""{"shakeHint":[true]}""") },
+            "empty" to { MockResponse().setBody("") },
+            "null" to { MockResponse().setBody("null") },
+            "a redirect to itself" to {
+                MockResponse().setResponseCode(302)
+                    .setHeader("Location", "http://127.0.0.1:${phone.server.port}/api/v1/feedback/config?again")
+            },
+            "204" to { MockResponse().setResponseCode(204) },
+            "bytes that are no text" to { MockResponse().setBody(okio.Buffer().write(ByteArray(5_000) { (it * 31).toByte() })) },
+        )
+        answer = { MockResponse().setResponseCode(500) }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        settle()
+        for ((name, response) in answers) {
+            answer = response
+            phone.loseTheActivityAndComeBack {
+                CatchDev.stopForTesting()
+                ShakeHintStore.file(context).delete()
+                phone.startSdk()
+            }
+            settle()
+            assertNull("'$name' shows no hint", hint())
+            assertNull("'$name' is kept as no config", ShakeHintStore(ShakeHintStore.file(context)).read().config)
+        }
+        assertEquals("one request for each launch", answers.size + 1, asked.size)
+    }
+
+    // MARK: - Threads and timing
+
+    /** Finding the hint's file reads the disk, and `start` is called on the app's main thread, in `Application.onCreate`. */
+    @Test
+    fun nothingOfTheHintsReadsTheDiskOnTheThreadThatStartsTheSdk() {
+        val askedFrom = CopyOnWriteArrayList<String>()
+        val watched = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir(): File {
+                askedFrom += Thread.currentThread().name
+                return super.getNoBackupFilesDir()
+            }
+        }
+        val settings = ShakeHint.Conditions(
+            Configuration("ck_test_key", "http://127.0.0.1:${phone.server.port}"),
+            intervalDays = 7,
+            appearance = ReporterAppearance.AUTOMATIC,
+            reporterOpen = false,
+        )
+        val hint = ShakeHint({ settings }, {})
+
+        hint.started(watched)
+        assertEquals("at start", emptyList<String>(), askedFrom.toList())
+
+        hint.refresh()
+        hint.awaitIdleForTesting()
+        assertEquals("the config was fetched", 1, asked.size)
+        assertTrue("the file was looked for", askedFrom.isNotEmpty())
+        assertEquals("and only from the hint's own threads", setOf("catchdev-shake-hint"), askedFrom.toSet())
+    }
+
+    @Test
+    fun startedTwiceFromOtherThreadsBeforeAnyScreenItAsksOnce() {
+        val starts = (1..2).map { thread { phone.startSdk() } }
+        starts.forEach { it.join() }
+        phone.open(CafesActivity::class)
+        settle()
+        assertNotNull(hint())
+        assertEquals(1, asked.size)
+    }
+
+    /**
+     * On a slow network the first config arrives when the screen has long been open. The hint
+     * then comes at once: its second is counted from the screen, not from the answer.
+     */
+    @Test
+    fun aConfigThatArrivesLateShowsTheHintWithoutAnotherSecond() {
+        val arrive = CountDownLatch(1)
+        answer = {
+            arrive.await(20, TimeUnit.SECONDS)
+            config(""""enabled":true""")
+        }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        pass(12_000) // twelve seconds on the screen, and no answer yet
+        assertNull(hint())
+
+        arrive.countDown()
+        CatchDev.shakeHint.awaitIdleForTesting() // the answer is in
+        pass(0)
+        CatchDev.shakeHint.awaitIdleForTesting() // the look at what is kept
+        pass(0)
+
+        assertNotNull("with no more of the phone's time gone by", hint())
+    }
+
+    /** But a screen that left while the answer was on its way gets none, and neither does the one after it before its second. */
+    @Test
+    fun aConfigThatArrivesAfterItsScreenLeftShowsNothingThere() {
+        val arrive = CountDownLatch(1)
+        answer = {
+            arrive.await(20, TimeUnit.SECONDS)
+            config(""""enabled":true""")
+        }
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class)
+        pass(5_000)
+        phone.open(CafeActivity::class)
+        arrive.countDown()
+        CatchDev.shakeHint.awaitIdleForTesting()
+        pass(0)
+        CatchDev.shakeHint.awaitIdleForTesting()
+        pass(0)
+
+        assertNull("the new screen has not been in front for a second", hint())
+        assertNull(cafes.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+        settle()
+        assertSame(phoneFront(), hint()!!.context)
+    }
+
+    /**
+     * The look at what is kept is on another thread. A screen that left while it was read gets no
+     * hint: it is paused, and a hint there would be under the screen that came.
+     */
+    @Test
+    fun aScreenThatLeftWhileTheFileWasReadGetsNoHint() {
+        phone.startSdk()
+        val cafes = phone.open(CafesActivity::class)
+        CatchDev.shakeHint.awaitIdleForTesting() // the config is kept
+        pass(1_000) // the second is over: the file is being read
+        CatchDev.shakeHint.awaitIdleForTesting() // it was read, and the hint is to be shown on the main thread next
+
+        phone.open(CafeActivity::class) // which this is, and it starts by pausing the screen in front
+
+        assertNull("no hint on the screen that left", cafes.window.decorView.findViewById<View>(R.id.catchdev_shake_hint))
+        assertNull(hint())
+        settle()
+        assertSame("it comes on the screen in front", phoneFront(), hint()!!.context)
+    }
+
+    /** Android tells of a screen that is gone without having said it left the front: its hint goes with it. */
+    @Test
+    fun aScreenDestroyedWithoutAPauseTakesItsHintAndIsNoLongerInFront() {
+        phone.startSdk()
+        val screen = Robolectric.buildActivity(CafesActivity::class.java).setup()
+        settle()
+        val hint = checkNotNull(hint())
+        assertSame(screen.get(), hint.context)
+
+        screen.destroy()
+
+        assertNull(hint.parent)
+        assertNull(hint())
+        assertNull("and the SDK keeps no screen that is gone", CatchDev.shakeHint.frontForTesting())
+    }
+
+    /** `start` again, with another key, while the app is on screen: nothing brings the app to the front again to ask. */
+    @Test
+    fun anotherKeyStartedWhileTheAppIsOnScreenIsAskedForAtOnce() {
+        firstLaunchShowsTheHint()
+        assertEquals(listOf("ck_test_key"), asked.map { it.getHeader("x-access-token") })
+
+        phone.startSdk(key = "ck_another_key")
+        CatchDev.shakeHint.awaitIdleForTesting()
+
+        assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
+    }
+
+    /** And when the first key's request is still under way then, the other key's follows it. */
+    @Test
+    fun anotherKeyStartedWhileTheFirstIsBeingAskedForIsAskedForNext() {
+        val arrive = CountDownLatch(1)
+        answer = {
+            arrive.await(20, TimeUnit.SECONDS)
+            config(""""enabled":true""")
+        }
+        phone.startSdk()
+        phone.open(CafesActivity::class)
+        while (asked.isEmpty()) Thread.sleep(5) // the first key's request is with the backend
+
+        phone.startSdk(key = "ck_another_key") // one request at a time: this one waits
+        assertEquals(1, asked.size)
+        arrive.countDown()
+        CatchDev.shakeHint.awaitIdleForTesting()
+
+        assertEquals(listOf("ck_test_key", "ck_another_key"), asked.map { it.getHeader("x-access-token") })
+        assertNotNull(
+            "the config kept is the key's the app runs with",
+            ShakeHintStore(ShakeHintStore.file(context)).read().configFor(Configuration("ck_another_key", "http://127.0.0.1:${phone.server.port}").destination),
+        )
+    }
+
+    /**
+     * Someone who uses TalkBack or a switch tells Android they need longer to read and to reach a
+     * control (Time to take action). The hint stays that long.
+     */
+    @Test
+    fun someoneWhoNeedsLongerToReachAControlGetsLonger() {
+        val accessibility = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        shadowOf(accessibility).setInteractiveUiTimeout(30_000)
+        shadowOf(accessibility).setNonInteractiveUiTimeout(30_000)
+        val hint = firstLaunchShowsTheHint()
+
+        pass(20_000)
+        assertNotNull("still there after twenty seconds", hint.parent)
+        pass(11_000)
+        assertNull("and gone after its thirty", hint.parent)
     }
 
     @Test
@@ -450,6 +1053,52 @@ class ShakeHintTest {
         assertEquals("slid in to its place", 0f, hint.translationX)
     }
 
+    /**
+     * A navigation bar, a cutout, a keyboard: the hint is 16 dp inside whatever covers the
+     * window's edges, and moves when that changes while it shows.
+     */
+    @Test
+    fun itKeepsClearOfWhatCoversTheWindowsEdgesAlsoWhenThatChanges() {
+        val hint = firstLaunchShowsTheHint()
+        val params = hint.layoutParams as FrameLayout.LayoutParams
+        val dp = hint.resources.displayMetrics.density
+        fun covered(left: Int, right: Int, bottom: Int) =
+            WindowInsets.Builder().setInsets(WindowInsets.Type.systemBars(), Insets.of(left, 0, right, bottom)).build()
+
+        hint.place(covered(left = 0, right = 0, bottom = 96)) // a navigation bar
+        assertEquals("16 dp above the bar, less the 4 dp the view is taller than its capsule below it", 96 + 12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals(16 * dp, params.rightMargin.toFloat(), 1f)
+
+        hint.place(covered(left = 0, right = 0, bottom = 900)) // the keyboard comes up
+        assertEquals(900 + 12 * dp, params.bottomMargin.toFloat(), 1f)
+
+        hint.place(covered(left = 40, right = 130, bottom = 0)) // on its side: a cutout left, the bar right
+        assertEquals(12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals(40 + 16 * dp, params.leftMargin.toFloat(), 1f)
+        assertEquals(130 + 16 * dp, params.rightMargin.toFloat(), 1f)
+    }
+
+    /** What is typed goes on going where it went: the hint can be reached with a keyboard, and takes nothing by itself. */
+    @Test
+    fun itDoesNotTakeTheFocusFromWhereTheAppHasIt() {
+        phone.startSdk()
+        lateinit var field: EditText
+        val screen = phone.open(CafesActivity::class, inOnCreate = {
+            field = EditText(this)
+            setContentView(field)
+        })
+        field.requestFocus()
+        assertSame(field, screen.window.decorView.findFocus())
+        settle()
+        val hint = checkNotNull(hint())
+
+        assertSame("the app's field has the focus still", field, screen.window.decorView.findFocus())
+        assertFalse(hint.isFocused)
+        assertTrue("and a keyboard can reach it", hint.isFocusable)
+        pass(6_000)
+        assertSame(field, screen.window.decorView.findFocus())
+    }
+
     // MARK: - How it looks
 
     @Test
@@ -526,11 +1175,11 @@ class ShakeHintTest {
 
     @Test
     @Config(qualifiers = "notnight")
-    fun oneColourFromTheDashboardLeavesTheOtherAsItWas() {
+    fun oneColourAloneFromTheBackendIsTheHintsOwnTwo() {
         answer = { config(""""enabled":true,"backgroundColor":"teal","textColor":"#FEF3C7"""") }
         val hint = firstLaunchShowsTheHint()
         assertEquals("a colour that is no colour is the hint's own", 0xFF18181B.toInt(), hint.capsuleColor)
-        assertEquals(0xFFFEF3C7.toInt(), hint.contentColor)
+        assertEquals("and so is the one beside it: they are a pair", 0xFFFAFAFA.toInt(), hint.contentColor)
     }
 
     @Test

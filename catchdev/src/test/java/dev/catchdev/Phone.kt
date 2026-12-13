@@ -197,6 +197,26 @@ class Phone : ExternalResource() {
         )
     }
 
+    /**
+     * Open the reporter from the activity in front and close it again with nothing sent.
+     * [whileOpen] runs with the reporter on the screen, and is given it.
+     */
+    fun openTheReporterAndCancel(whileOpen: (Activity) -> Unit) {
+        val host = front
+        CatchDev.presentReporter()
+        idle()
+        val launch = shadowOf(host.get()).nextStartedActivity ?: throw AssertionError("the reporter didn't open")
+        val reporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
+        host.pause()
+        reporter.setup()
+        host.stop().saveInstanceState(Bundle())
+        whileOpen(reporter.get())
+        reporter.get().finish()
+        reporter.pause()
+        host.restart().resume()
+        reporter.stop().destroy()
+    }
+
     /** One text field of a multipart report, or null when it has no such field. */
     private fun field(body: String, name: String): String? {
         val marker = "name=\"$name\"\r\n\r\n"

@@ -1,11 +1,14 @@
 package dev.catchdev
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import android.os.StrictMode
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -15,6 +18,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.typeTextIntoFocusedView
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
@@ -32,12 +36,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -104,7 +111,6 @@ class ShakeHintOnDeviceTest {
     @Test
     fun theHintComesUpInTheCornerOnceTheConfigIsServedAndGoesByItself() {
         ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
-            assertNull("no hint as the screen opens", hintIn(scenario))
             val hint = awaitHint(scenario)
 
             // The config was asked for once, with the key and no more.
@@ -180,7 +186,10 @@ class ShakeHintOnDeviceTest {
 
     @Test
     fun itShowsOnceWithinTheIntervalAndWithAnIntervalOfZeroOnceEachLaunch() {
-        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario -> awaitHint(scenario) }
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            awaitHint(scenario)
+            awaitCountedAsShown()
+        }
 
         // The app again, a moment later: within the seven days.
         ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario -> assertNoHintComesUp(scenario) }
@@ -195,8 +204,161 @@ class ShakeHintOnDeviceTest {
         CatchDev.shakeHintIntervalDays = 0
         CatchDev.stopForTesting()
         start()
-        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario -> awaitHint(scenario) }
+        val before = lastShownAt()
+        SystemClock.sleep(5) // so that the time it is shown at now is another
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            awaitHint(scenario)
+            awaitCountedAsShown(before)
+        }
         ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario -> assertNoHintComesUp(scenario) }
+    }
+
+    /**
+     * A screen that closes before the hint has been up for a second, as a splash screen does: the
+     * hint was seen by nobody, and comes up on the screen after it.
+     */
+    @Test
+    fun aHintWhoseScreenClosedAtOnceComesUpOnTheNextScreen() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario -> awaitHint(scenario) }
+        assertNull("not counted as shown", lastShownAt())
+
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+            awaitHint(scenario)
+            awaitCountedAsShown()
+        }
+    }
+
+    /** The config's request says which SDK asks, where Android would say which device: its model, its build, its Android version. */
+    @Test
+    fun theRequestForTheConfigSaysNothingAboutTheDevice() {
+        ActivityScenario.launch(CaptureHostActivity::class.java).use { awaitTheRequest() }
+
+        val request = asked.first()
+        assertEquals("catchdev-android/${SdkInfo.VERSION}", request.getHeader("User-Agent"))
+        val sent = request.headers.toString() + request.requestLine
+        for (aboutTheDevice in listOf(Build.MODEL, Build.ID, Build.MANUFACTURER, "Dalvik", "Android ${Build.VERSION.RELEASE}")) {
+            assertFalse("\"$aboutTheDevice\" in what was sent:\n$sent", sent.contains(aboutTheDevice, ignoreCase = true))
+        }
+    }
+
+    /** An activity with a dialog's theme is a small floating window, with its buttons in its bottom corner. */
+    @Test
+    fun anActivityShownAsADialogGetsNoHint() {
+        ActivityScenario.launch(HintDialogActivity::class.java).use { scenario ->
+            scenario.onActivity { assertTrue("the test's dialog floats", it.window.isFloating) }
+            awaitTheRequest()
+            assertNoHintComesUp(scenario)
+        }
+        // The app's next screen is a whole one, and the hint is still due.
+        ActivityScenario.launch(HintHostActivity::class.java).use { scenario -> awaitHint(scenario) }
+    }
+
+    /** Someone is typing in the app's search field when the hint slides in: what they type goes on going there. */
+    @Test
+    fun itTakesNoFocusFromTheFieldTheAppHasItIn() {
+        CatchDev.shakeHint.visibleMs = 1_500
+        ActivityScenario.launch(HintHostActivity::class.java).use { scenario ->
+            scenario.onActivity { assertTrue("the app's field has the focus", it.field.isFocused) }
+            val hint = awaitHint(scenario)
+            awaitSlidIn(scenario, hint)
+            scenario.onActivity {
+                assertSame("the focus is where it was", it.field, it.currentFocus)
+                assertFalse(hint.isFocused)
+            }
+            onView(withTagValue(equalTo(HintHostActivity.FIELD as Any))).perform(typeTextIntoFocusedView("kiln"))
+            scenario.onActivity { assertEquals("what was typed reached the field", "kiln", it.field.text.toString()) }
+
+            awaitGone(scenario, withinMs = 15_000)
+            scenario.onActivity { assertSame("and when the hint goes", it.field, it.currentFocus) }
+        }
+    }
+
+    /**
+     * An app drawn under the system bars, as every app that targets Android 15 is: the hint is
+     * above the navigation bar. Then the bars are hidden while the hint shows, as a video player
+     * or a game does, and the hint moves down to 16 dp above the bottom of the screen.
+     */
+    @Test
+    fun onAScreenDrawnUnderTheBarsItIsAboveTheNavigationBarAndMovesWhenTheBarsGo() {
+        assumeTrue("windows drawn edge to edge by request, and bars hidden by their type, are Android 11's", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        CatchDev.shakeHint.visibleMs = 120_000
+        val launch = Intent(context, HintHostActivity::class.java).putExtra(HintHostActivity.EXTRA_EDGE_TO_EDGE, true)
+        ActivityScenario.launch<HintHostActivity>(launch).use { scenario ->
+            val hint = awaitHint(scenario)
+            awaitSlidIn(scenario, hint)
+            var bar = 0
+            var capsuleBelow = 0f
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                val density = activity.resources.displayMetrics.density
+                bar = barsAndCutout(decor).bottom
+                // The view is 48 dp high around a capsule of 40: the capsule's edge is 4 dp inside it.
+                capsuleBelow = decor.height - hint.bottom + 4 * density
+                assertEquals("the capsule is 16 dp above the navigation bar ($bar px)", bar + 16 * density, capsuleBelow, 2f)
+            }
+            assumeTrue("this device's navigation bar takes room at the bottom", bar > 0)
+
+            scenario.onActivity { it.window.insetsController!!.hide(WindowInsets.Type.systemBars()) }
+
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var gap = 0f
+            var barNow = -1
+            while (SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity { activity ->
+                    val decor = activity.window.decorView
+                    barNow = barsAndCutout(decor).bottom
+                    gap = decor.height - hint.bottom + 4 * activity.resources.displayMetrics.density
+                }
+                if (barNow == 0 && gap < capsuleBelow - 2f) break
+                SystemClock.sleep(100)
+            }
+            assumeTrue("this device hid its navigation bar", barNow == 0)
+            scenario.onActivity { activity ->
+                assertEquals("16 dp above the bottom of the screen, now nothing covers it", 16 * activity.resources.displayMetrics.density, gap, 2f)
+                assertNotNull("the same hint, still up", hint.parent)
+            }
+        }
+    }
+
+    /**
+     * `start` is called on the app's main thread, in `Application.onCreate`, where an app that
+     * watches itself with StrictMode is told of every read of the disk. None is the hint's: not at
+     * `start`, not as it shows, not as it goes.
+     */
+    @Test
+    fun theHintReadsAndWritesNothingOnTheMainThread() {
+        assumeTrue("StrictMode tells a listener from Android 9", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        val seen = CopyOnWriteArrayList<Throwable>()
+        val teller = Executors.newSingleThreadExecutor()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        var before: StrictMode.ThreadPolicy? = null
+        CatchDev.stopForTesting()
+        ShakeHintStore.file(context).delete()
+        CatchDev.shakeHint.visibleMs = 1_500
+        instrumentation.runOnMainSync {
+            before = StrictMode.getThreadPolicy()
+            StrictThread.listen(teller, seen)
+            CatchDev.start(context, "hint-test-key", server.url("/").toString())
+        }
+        try {
+            ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
+                awaitHint(scenario)
+                awaitCountedAsShown()
+                awaitGone(scenario, withinMs = 20_000)
+            }
+        } finally {
+            instrumentation.runOnMainSync { StrictMode.setThreadPolicy(before) }
+        }
+        teller.shutdown()
+        assertTrue(teller.awaitTermination(10, TimeUnit.SECONDS))
+
+        val theHints = seen.filter { violation -> violation.stackTrace.any { it.className.startsWith("dev.catchdev.ShakeHint") && !it.className.contains("Test") } }
+        assertEquals(
+            "what StrictMode saw the main thread do through the hint's classes:\n" +
+                theHints.joinToString("\n") { v -> "${v.javaClass.simpleName}: " + v.stackTrace.filter { it.className.startsWith("dev.catchdev.") }.take(4).joinToString(" <- ") },
+            0,
+            theHints.size,
+        )
     }
 
     /**
@@ -352,13 +514,13 @@ class ShakeHintOnDeviceTest {
         return Rect(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
     }
 
-    private fun hintIn(scenario: ActivityScenario<CaptureHostActivity>): View? {
+    private fun hintIn(scenario: ActivityScenario<out Activity>): View? {
         var hint: View? = null
         scenario.onActivity { activity -> hint = activity.window.decorView.findViewById(R.id.catchdev_shake_hint) }
         return hint
     }
 
-    private fun awaitHint(scenario: ActivityScenario<CaptureHostActivity>, withinMs: Long = 30_000): View {
+    private fun awaitHint(scenario: ActivityScenario<out Activity>, withinMs: Long = 30_000): View {
         val deadline = SystemClock.uptimeMillis() + withinMs
         while (SystemClock.uptimeMillis() < deadline) {
             hintIn(scenario)?.let { return it }
@@ -367,7 +529,7 @@ class ShakeHintOnDeviceTest {
         throw AssertionError("no hint came up within $withinMs ms; the config was asked for ${asked.size} time(s)")
     }
 
-    private fun awaitSlidIn(scenario: ActivityScenario<CaptureHostActivity>, hint: View) {
+    private fun awaitSlidIn(scenario: ActivityScenario<out Activity>, hint: View) {
         val deadline = SystemClock.uptimeMillis() + 10_000
         while (SystemClock.uptimeMillis() < deadline) {
             var settled = false
@@ -382,7 +544,7 @@ class ShakeHintOnDeviceTest {
         throw AssertionError("the hint did not slide in")
     }
 
-    private fun awaitGone(scenario: ActivityScenario<CaptureHostActivity>, withinMs: Long) {
+    private fun awaitGone(scenario: ActivityScenario<out Activity>, withinMs: Long) {
         val deadline = SystemClock.uptimeMillis() + withinMs
         while (SystemClock.uptimeMillis() < deadline) {
             if (hintIn(scenario) == null) return
@@ -391,6 +553,22 @@ class ShakeHintOnDeviceTest {
         throw AssertionError("the hint was still there after $withinMs ms")
     }
 
+    /**
+     * Wait until the hint that is up counts as shown: it has been in place for a second. One whose
+     * screen closes sooner was seen by nobody, and comes up again.
+     */
+    private fun awaitCountedAsShown(before: Long? = null) {
+        val deadline = SystemClock.uptimeMillis() + 20_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val at = ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt
+            if (at != null && at != before) return
+            SystemClock.sleep(50)
+        }
+        throw AssertionError("the hint was not counted as shown")
+    }
+
+    private fun lastShownAt(): Long? = ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt
+
     private fun awaitTheRequest() {
         val deadline = SystemClock.uptimeMillis() + 30_000
         while (asked.isEmpty() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
@@ -398,7 +576,7 @@ class ShakeHintOnDeviceTest {
     }
 
     /** There is nothing to wait for when none is coming, so watch: longer than the hint's second, several times over. */
-    private fun assertNoHintComesUp(scenario: ActivityScenario<CaptureHostActivity>) {
+    private fun assertNoHintComesUp(scenario: ActivityScenario<out Activity>) {
         val watchUntil = SystemClock.uptimeMillis() + 4_000
         val seen = AtomicInteger()
         while (SystemClock.uptimeMillis() < watchUntil) {

@@ -116,6 +116,13 @@ object CatchDev {
     private var startedActivities = 0
 
     private var sensorManager: SensorManager? = null
+
+    /** Whether the device has the sensor a shake is felt with. Without one there is nothing to hint at. */
+    @Volatile
+    private var canFeelAShake = false
+
+    /** The last of the app's activities stopped to be made again (a rotation): the app has not left the screen. */
+    private var remakingActivities = false
     private var shakeDetector: ShakeDetector? = null
     private var currentActivity: WeakReference<Activity>? = null
 
@@ -738,6 +745,7 @@ object CatchDev {
         delivery = null
         purgeOnStart = false
         startedActivities = 0
+        remakingActivities = false
         screens.forgetForTesting()
         shakeHint.forgetForTesting()
     }
@@ -893,6 +901,12 @@ object CatchDev {
             installed = true
         }
         sensorManager = application.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        canFeelAShake =
+            try {
+                sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+            } catch (error: Throwable) {
+                false
+            }
         shakeDetector = ShakeDetector(::onShake).also { it.isEnabled = isShakeToReportEnabled }
 
         application.registerActivityLifecycleCallbacks(screens)
@@ -937,17 +951,29 @@ object CatchDev {
                  * A config-change recreation also dips the count to 0 and flushes once more;
                  * that is a no-op on an empty outbox and cannot double-send (the entry's hold
                  * serializes deliveries), so it isn't worth special-casing.
+                 *
+                 * The hint's config is another matter: that is a request, and a rotation is not
+                 * the app coming back. It is asked for only when the count rose from 0 for any
+                 * other reason.
                  */
                 override fun onActivityStarted(activity: Activity) {
-                    val enteredForeground = synchronized(lock) { startedActivities++ == 0 }
+                    val (enteredForeground, remade) = synchronized(lock) {
+                        val entered = startedActivities++ == 0
+                        val remade = remakingActivities
+                        remakingActivities = false
+                        entered to remade
+                    }
                     if (enteredForeground) {
                         flushOutbox()
-                        shakeHint.refresh()
+                        if (!remade) shakeHint.refresh()
                     }
                 }
 
                 override fun onActivityStopped(activity: Activity) {
-                    synchronized(lock) { if (startedActivities > 0) startedActivities-- }
+                    synchronized(lock) {
+                        if (startedActivities > 0) startedActivities--
+                        remakingActivities = startedActivities == 0 && activity.isChangingConfigurations
+                    }
                 }
 
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
@@ -975,7 +1001,7 @@ object CatchDev {
     /** What the hint may do now, or null when it may not show: not started, or switched off. */
     private fun hintConditions(): ShakeHint.Conditions? = synchronized(lock) {
         val current = configuration
-        if (current == null || !shakeEnabled || !shakeHintEnabled) {
+        if (current == null || !shakeEnabled || !shakeHintEnabled || !canFeelAShake) {
             null
         } else {
             ShakeHint.Conditions(current, shakeHintInterval, appearance, reporterOpen = presenting || reporterAlive)

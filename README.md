@@ -114,6 +114,12 @@ People don't know that they can shake your app. So the SDK tells them: a small c
 comes to the front, stays about four seconds, and slides out. A tap on it opens the reporter, as a
 shake does. It is on by default, and needs no code.
 
+**For those four seconds it covers the bottom end corner of your screen** (bottom right; bottom
+left in a right-to-left language), 16 dp in from the edges and above the navigation bar and the
+keyboard, **and a tap there opens the reporter** instead of reaching what is under it. The rest of
+the screen works as before, and the hint takes no focus. If that corner holds something people
+reach for the moment a screen opens, make the hint rarer or turn it off:
+
 ```kotlin
 CatchDev.isShakeHintEnabled = false     // never show it
 CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default is 7
@@ -126,13 +132,28 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
   install at once. Left alone, it is dark on a light screen and light on a dark one, as
   [`reporterAppearance`](#api) says.
+- **When it counts as shown.** Once it has been in place for a second, or was tapped. A hint that
+  its screen took away sooner (a splash screen that moves on, a turn of the phone) comes up again
+  on the next screen, at most three times in one run of the app.
 - **What it fetches.** The SDK reads those settings with one small request
-  (`GET <endpoint>/api/v1/feedback/config`, with your access key and nothing else) when your app
-  comes to the foreground, at most once a day, and keeps the answer on the device. The hint shows
-  only once the settings have been fetched: on a first launch with no network there is no hint.
-  A request that fails is not repeated until the app next comes to the foreground.
-- **When it stays away.** With `isShakeHintEnabled` or `isShakeToReportEnabled` off (nothing is
-  fetched then either), when the dashboard says off, and while the reporter is open.
+  (`GET <endpoint>/api/v1/feedback/config`) when your app comes to the foreground, and keeps the
+  answer on the device. Once it has an answer it asks again a day later at the earliest. After a
+  request that failed it does not ask again for an hour in the same run of the app, or for as long
+  as the answer's `Retry-After` says, up to a day; a new launch of the app may ask again. Turning
+  the phone asks nothing. The hint shows only once the settings have been fetched: on a first
+  launch with no network there is no hint.
+- **When it stays away.** With `isShakeHintEnabled` or `isShakeToReportEnabled` off, and on a
+  device with no accelerometer, which can't be shaken (nothing is fetched in any of these cases);
+  when the dashboard says off; while the reporter is open; and on an activity shown as a dialog
+  (a floating window).
+- **In your own UI tests.** The hint is a view in your activity's window, so a screenshot test
+  sees it, and a test that taps the bottom end corner in a screen's first seconds opens the
+  reporter. Set `CatchDev.isShakeHintEnabled = false` in your tests' setup, or in the
+  `Application` your tests run with.
+- **If it fails.** Nothing the hint does can stop your app: whatever goes wrong while it is built
+  or shown ends with no hint.
+- **How long.** About four seconds, or as long as the person has asked Android for under
+  Accessibility, **Time to take action** (Android 10 and later).
 - **Where it is.** In the window of the activity in front, clear of the system bars, the cutout
   and the keyboard. It takes touches only on itself, and it is never in a report's screenshot. It
   is one button to a screen reader, and when animations are turned off on the device it appears
@@ -308,11 +329,13 @@ A retry mints fresh upload URLs for whatever hasn't uploaded yet and posts the r
 under the same `reportId`.
 
 The one request the SDK makes without a report is for [the shake hint](#the-shake-hint)'s
-settings, at most once a day:
+settings: once a day after an answer, and after a failure not again for an hour in the same run
+of the app.
 
 ```
 GET <endpoint>/api/v1/feedback/config
 Header: x-access-token: <apiKey>
+Header: User-Agent: catchdev-android/<SDK version>
 → { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
 ```
 
@@ -322,9 +345,12 @@ CatchDev collects the feedback text, a screenshot of the current screen, and bas
 info (model, OS version, SDK version, locale) **only when the user initiates a report**
 (shake or `presentReporter()`).
 
-Apart from reports, the SDK asks your endpoint for [the shake hint](#the-shake-hint)'s settings,
-at most once a day while the hint is on. That request carries your access key and nothing about
-the user or the device. Turn the hint off and it is not made.
+Apart from reports, the SDK asks your endpoint for [the shake hint](#the-shake-hint)'s settings
+while the hint is on: once a day after an answer, and after a failure not again for an hour in the
+same run of the app. That request carries your access key and the SDK's version
+(`User-Agent: catchdev-android/<version>`), and nothing else of the SDK's: no user, no device
+model, no Android version, no install id. As with any request, the server sees the IP address it
+comes from. Turn the hint off and it is not made.
 
 **In transit.** The report is sent over HTTPS to your catch.dev endpoint, and each attachment
 over HTTPS to the upload URL that endpoint hands out. The SDK enforces this: `start` refuses an

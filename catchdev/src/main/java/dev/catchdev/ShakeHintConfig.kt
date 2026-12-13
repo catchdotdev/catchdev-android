@@ -13,7 +13,9 @@ import java.util.Locale
  * { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
  * ```
  *
- * A colour that is null is the SDK's own, which follows light and dark ([ShakeHintView]).
+ * The two colours come together or not at all: the backend sends both or neither. Without them
+ * the hint has the SDK's own, which follow light and dark ([ShakeHintView]). One alone is not a
+ * pair anybody chose, and is read as neither.
  */
 internal data class ShakeHintConfig(
     /** False when the customer turned the hint off in the dashboard: it is never shown. */
@@ -42,20 +44,36 @@ internal data class ShakeHintConfig(
         private val HEX_COLOR = Regex("#[0-9A-Fa-f]{6}")
 
         /**
-         * Ask the backend. Blocking: call from a background thread. Sends the access key in a
-         * header and nothing else: no body, no query. Throws what [Http] throws, and a
-         * [CatchDevError.Transport] when the answer is not a config.
+         * What the request says of its sender, in place of the platform's own `User-Agent`, which
+         * names the device's model, its build and its Android version: the SDK and its version.
+         * This request is made for every install, whether or not anyone sends a report, so it
+         * carries nothing about the device.
+         */
+        const val USER_AGENT = "catchdev-android/" + SdkInfo.VERSION
+
+        /**
+         * Ask the backend. Blocking: call from a background thread. Sends the access key and the
+         * SDK's version in headers and nothing else: no body, no query. Throws what [Http] throws
+         * (which reads at most 64 KB of an answer), and a [CatchDevError.Transport] when the
+         * answer is not a config.
          */
         fun fetch(http: Http, configuration: Configuration): ShakeHintConfig {
-            val answer = http.get(configuration.endpoint + PATH, mapOf("x-access-token" to configuration.apiKey))
+            val answer = http.get(
+                configuration.endpoint + PATH,
+                mapOf("x-access-token" to configuration.apiKey, "User-Agent" to USER_AGENT),
+            )
             return parse(answer.body) ?: throw CatchDevError.Transport(Refusal("the answer is not a config"))
         }
 
-        /** The config in [body], or null when [body] is not the JSON a config comes as. */
+        /**
+         * The config in [body], or null when [body] is not the JSON a config comes as. Whatever
+         * reading it throws: JSON nested thousands deep ends in a StackOverflowError, which is no
+         * Exception.
+         */
         fun parse(body: String): ShakeHintConfig? =
             try {
                 fromJson(JSONObject(body))
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 null
             }
 
@@ -68,11 +86,14 @@ internal data class ShakeHintConfig(
             val enabled = hint.opt("enabled") as? Boolean ?: return null
             val radius =
                 (hint.opt("cornerRadius") as? Number)?.toFloat()?.takeIf { it >= 0f && it <= MAX_CORNER_RADIUS_DP }
+            val background = color(hint.opt("backgroundColor"))
+            val text = color(hint.opt("textColor"))
+            val both = background != null && text != null
             return ShakeHintConfig(
                 enabled = enabled,
                 cornerRadiusDp = radius ?: DEFAULT_CORNER_RADIUS_DP,
-                backgroundColor = color(hint.opt("backgroundColor")),
-                textColor = color(hint.opt("textColor")),
+                backgroundColor = background.takeIf { both },
+                textColor = text.takeIf { both },
             )
         }
 
@@ -101,8 +122,9 @@ internal data class ShakeHintConfig(
  *
  * [CatchDev.reset] leaves it alone: neither is the signed-in user's.
  *
- * Every read is of the file, so nothing in memory can disagree with it. Blocking: call from a
- * background thread.
+ * Blocking: call from a background thread. A file that can't be read (damaged, nested too deep,
+ * larger than a config can be) is deleted and counts as an empty one. A write that fails says so:
+ * [ShakeHint] keeps what it could not write in memory, for as long as the process lives.
  */
 internal class ShakeHintStore(private val file: File) {
     class Saved(
@@ -117,13 +139,15 @@ internal class ShakeHintStore(private val file: File) {
 
     fun read(): Saved = synchronized(LOCK) { toSaved(readJson()) }
 
-    fun saveConfig(destination: Destination, config: ShakeHintConfig, at: Long) =
+    /** False when the file could not be written. */
+    fun saveConfig(destination: Destination, config: ShakeHintConfig, at: Long): Boolean =
         synchronized(LOCK) {
             val fetched = JSONObject(destination.toJson()).put("fetchedAt", at).put("config", config.toJson())
             write(readJson().put("fetched", fetched))
         }
 
-    fun saveShown(at: Long) = synchronized(LOCK) { write(readJson().put("lastShownAt", at)) }
+    /** False when the file could not be written. */
+    fun saveShown(at: Long): Boolean = synchronized(LOCK) { write(readJson().put("lastShownAt", at)) }
 
     private fun toSaved(json: JSONObject): Saved {
         val fetched = json.optJSONObject("fetched")
@@ -137,29 +161,46 @@ internal class ShakeHintStore(private val file: File) {
         )
     }
 
-    /** A file that is missing or can't be read is an empty one. */
-    private fun readJson(): JSONObject =
+    /**
+     * A file that is missing is an empty one. So is one that can't be read, which is deleted: left
+     * there, it would be read, and fail, at every look. Catches everything: JSON nested thousands
+     * deep ends in a StackOverflowError.
+     */
+    private fun readJson(): JSONObject {
         try {
-            if (file.isFile) JSONObject(file.readText()) else JSONObject()
-        } catch (error: Exception) {
-            JSONObject()
+            if (!file.isFile) return JSONObject()
+            if (file.length() <= MAX_BYTES) return JSONObject(file.readText())
+        } catch (error: Throwable) {
+            CatchDev.log("the shake hint's file could not be read (${error.javaClass.simpleName}); starting it again")
         }
+        try {
+            file.delete()
+        } catch (error: Throwable) {
+            // Nothing to do about it: it is read as empty all the same.
+        }
+        return JSONObject()
+    }
 
     /** Whole or not at all: written beside the file, then moved over it. */
-    private fun write(json: JSONObject) {
+    private fun write(json: JSONObject): Boolean {
         try {
             file.parentFile?.mkdirs()
             val temporary = File(file.path + ".tmp")
             temporary.writeText(json.toString())
-            if (!temporary.renameTo(file)) temporary.delete()
-        } catch (error: Exception) {
+            if (temporary.renameTo(file)) return true
+            temporary.delete()
+        } catch (error: Throwable) {
             CatchDev.log("the shake hint's file could not be written (${error.javaClass.simpleName})")
         }
+        return false
     }
 
     companion object {
         /** One lock for every instance: they are all of the same file. */
         private val LOCK = Any()
+
+        /** A config and a time are a few hundred bytes. A file larger than this is not ours to parse. */
+        private const val MAX_BYTES = 64 * 1024L
 
         fun file(context: Context): File = File(context.noBackupFilesDir, "catchdev/shake-hint.json")
     }

@@ -66,13 +66,52 @@ class ShakeHintConfigTest {
     }
 
     @Test
-    fun aColourThatIsNotSixHexDigitsIsTheDefaultAndTheOtherColourStays() {
+    fun aColourThatIsNotSixHexDigitsIsNoColour() {
         // `Color.parseColor` would take the first three of these.
         for (bad in listOf("\"red\"", "\"#80FF0000\"", "\"#F00\"", "\"18181B\"", "\"#GGGGGG\"", "\"#18181B \"", "\"\"", "1579035", "{}", "true")) {
-            val config = hint(""""enabled":true,"backgroundColor":$bad,"textColor":"#FAFAFA"""")
-            assertNull("backgroundColor $bad", config!!.backgroundColor)
-            assertEquals("textColor beside backgroundColor $bad", 0xFFFAFAFA.toInt(), config.textColor)
-            assertNull("textColor $bad", hint(""""enabled":true,"textColor":$bad""")!!.textColor)
+            assertNull("$bad", ShakeHintConfig.color(org.json.JSONObject("""{"c":$bad}""").opt("c")))
+        }
+        assertEquals(0xFF18181B.toInt(), ShakeHintConfig.color("#18181B"))
+        assertEquals("either case", 0xFFFAFAFA.toInt(), ShakeHintConfig.color("#fafafa"))
+    }
+
+    /**
+     * The backend sends both colours or neither. One alone (the other missing, null, or no colour)
+     * is not a pair anybody chose: the hint then has its own two, which are readable together.
+     */
+    @Test
+    fun oneColourAloneIsReadAsNeither() {
+        for (fields in listOf(
+            """"backgroundColor":"#18181B"""",
+            """"textColor":"#FAFAFA"""",
+            """"backgroundColor":"#18181B","textColor":null""",
+            """"backgroundColor":"teal","textColor":"#FAFAFA"""",
+        )) {
+            val config = hint(""""enabled":true,$fields""")!!
+            assertNull("backgroundColor of $fields", config.backgroundColor)
+            assertNull("textColor of $fields", config.textColor)
+        }
+    }
+
+    /** JSON nested thousands deep ends in a StackOverflowError when it is read, which is no Exception. */
+    @Test
+    fun anAnswerNestedTooDeepToReadIsNoConfigAndThrowsNothing() {
+        assertNull(ShakeHintConfig.parse("""{"shakeHint":""" + "[".repeat(60_000)))
+        assertNull(ShakeHintConfig.parse("""{"a":""".repeat(10_000) + "1" + "}".repeat(10_000)))
+    }
+
+    @Test
+    fun afterAFailureTheBackendIsLeftAloneForAnHourOrAsLongAsItAsksUpToADay() {
+        val hour = 60 * 60 * 1_000L
+        assertEquals(hour, ShakeHint.waitAfter(CatchDevError.Server(500)))
+        assertEquals(hour, ShakeHint.waitAfter(CatchDevError.Transport(java.io.IOException("no route"))))
+        assertEquals("less than an hour asked", hour, ShakeHint.waitAfter(CatchDevError.Server(429, "60")))
+        assertEquals(2 * hour, ShakeHint.waitAfter(CatchDevError.Server(429, "7200")))
+        assertEquals(2 * hour, ShakeHint.waitAfter(CatchDevError.Server(503, " 7200 ")))
+        assertEquals("a day at most", 24 * hour, ShakeHint.waitAfter(CatchDevError.Server(429, "999999")))
+        assertEquals(24 * hour, ShakeHint.waitAfter(CatchDevError.Server(429, "99999999999999999999999")))
+        for (noNumber in listOf("", "soon", "-5", "1.5", "Wed, 21 Oct 2026 07:28:00 GMT")) {
+            assertEquals(noNumber, hour, ShakeHint.waitAfter(CatchDevError.Server(429, noNumber)))
         }
     }
 
@@ -117,7 +156,7 @@ class ShakeHintConfigTest {
     // MARK: - Asking for it
 
     @Test
-    fun itIsAskedForWithAGetThatCarriesTheKeyAndNothingElse() {
+    fun itIsAskedForWithAGetThatCarriesTheKeyAndTheSdksVersionAndNothingElse() {
         server.enqueue(MockResponse().setBody("""{"shakeHint":{"enabled":true}}"""))
 
         val config = ShakeHintConfig.fetch(Http(), Configuration("ck_test_key", "http://127.0.0.1:${server.port}"))
@@ -128,10 +167,15 @@ class ShakeHintConfigTest {
         assertEquals("/api/v1/feedback/config", request.path) // the path whole: no query
         assertEquals("ck_test_key", request.getHeader("x-access-token"))
         assertEquals("no body", 0, request.bodySize)
-        // The key, the mark every request of the SDK's carries, and what the platform adds by itself.
-        val platform = setOf("host", "connection", "user-agent", "accept", "accept-encoding")
+        // Left to itself the platform says which device this is: "Dalvik/2.1.0 (Linux; U; Android
+        // 16; Pixel 9 Build/…)". This request is made for every install, so it says the SDK instead.
+        assertEquals("catchdev-android/${SdkInfo.VERSION}", request.getHeader("User-Agent"))
+        assertEquals("one User-Agent", 1, request.headers.values("User-Agent").size)
+        // The key, who is asking, the mark every request of the SDK's carries, and what the
+        // platform adds by itself, none of which is about the device.
+        val platform = setOf("host", "connection", "accept", "accept-encoding")
         assertEquals(
-            setOf("x-access-token", "x-catchdev-internal"),
+            setOf("x-access-token", "user-agent", "x-catchdev-internal"),
             request.headers.names().map { it.lowercase() }.toSet() - platform,
         )
     }
@@ -180,8 +224,8 @@ class ShakeHintConfigTest {
 
     @Test
     fun aConfigIsKeptWithWhenItWasFetchedAndComesBackTheSame() {
-        val config = ShakeHintConfig(true, 9.5f, 0xFF18181B.toInt(), null)
-        ShakeHintStore(file).saveConfig(here, config, at = 1_000)
+        val config = ShakeHintConfig(true, 9.5f, 0xFF18181B.toInt(), 0xFFFAFAFA.toInt())
+        assertTrue("written", ShakeHintStore(file).saveConfig(here, config, at = 1_000))
 
         val saved = ShakeHintStore(file).read()
         assertEquals(config, saved.configFor(here))
@@ -234,6 +278,47 @@ class ShakeHintConfigTest {
         // And it can be written again.
         ShakeHintStore(file).saveShown(1)
         assertEquals(1L, ShakeHintStore(file).read().lastShownAt)
+    }
+
+    /**
+     * Reading JSON nested this deep ends in a StackOverflowError, on every look, for good. The
+     * file is deleted instead, and the next write starts it again.
+     */
+    @Test
+    fun aFileNestedTooDeepToReadIsDeletedAndThrowsNothing() {
+        file.parentFile!!.mkdirs()
+        file.writeText("[".repeat(60_000))
+
+        val saved = ShakeHintStore(file).read()
+
+        assertNull(saved.config)
+        assertNull(saved.lastShownAt)
+        assertFalse("deleted", file.exists())
+        assertTrue(ShakeHintStore(file).saveShown(5))
+        assertEquals(5L, ShakeHintStore(file).read().lastShownAt)
+    }
+
+    /** What the SDK writes is a few hundred bytes. A file of megabytes is not read into memory to find that out. */
+    @Test
+    fun aFileLargerThanAConfigCanBeIsDeletedUnread() {
+        file.parentFile!!.mkdirs()
+        file.writeText("""{"lastShownAt":7,"x":"""" + "y".repeat(200_000) + """"}""")
+
+        assertNull("not read: it would have said 7", ShakeHintStore(file).read().lastShownAt)
+        assertFalse("deleted", file.exists())
+    }
+
+    @Test
+    fun aWriteThatFailsSaysSo() {
+        file.parentFile!!.mkdirs()
+        assertTrue(File(file.path + ".tmp").mkdirs()) // a directory where the file is first written
+        try {
+            assertFalse(ShakeHintStore(file).saveShown(5))
+            assertFalse(ShakeHintStore(file).saveConfig(here, ShakeHintConfig(true), at = 1))
+            assertNull(ShakeHintStore(file).read().lastShownAt)
+        } finally {
+            File(file.path + ".tmp").delete()
+        }
     }
 
     // MARK: - Fetch again?

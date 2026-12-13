@@ -16,15 +16,29 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
   - Its colours and corner radius, and a switch for every install at once, are in the catch.dev
     dashboard under the app's Settings.
   - It shows only while `isShakeToReportEnabled` is on, never in a report's screenshot, and not
-    before its settings have been fetched.
+    before its settings have been fetched. It stays away from activities shown as dialogs and from
+    devices with no accelerometer.
+  - For its four seconds it covers the bottom end corner of the screen, and a tap there opens the
+    reporter. It counts as shown once it has been in place for a second.
 
 ### Changed
 
 - **The SDK makes one request that is not a report.** While the hint is on, it reads the hint's
-  settings from `GET <endpoint>/api/v1/feedback/config` when the app comes to the foreground, at
-  most once a day. The request carries the access key and nothing about the user or the device.
-  If your privacy notes say the SDK contacts catch.dev only when a user sends a report, add this,
-  or turn the hint off.
+  settings from `GET <endpoint>/api/v1/feedback/config` when the app comes to the foreground: once
+  a day after an answer, and after a failure not again for an hour in the same run of the app
+  (longer when the answer's `Retry-After` says so, up to a day). The request carries the access
+  key and the SDK's version (`User-Agent: catchdev-android/<version>`), and nothing about the user
+  or the device; the server sees the IP address, as with any request. If your privacy notes say
+  the SDK contacts catch.dev only when a user sends a report, add this, or turn the hint off.
+
+### Upgrading
+
+- **One more request at launch, and a new view in your screens.** With no change to your code,
+  the first time your app comes to the foreground the SDK makes the request above, and the hint,
+  a view in your activity's window, slides into the bottom end corner a second later. Your own UI
+  and screenshot tests will see it, and a tap on that corner in a screen's first seconds opens the
+  reporter. For tests, set `CatchDev.isShakeHintEnabled = false` before `CatchDev.start`: nothing
+  is shown and nothing is requested.
 
 ## 0.2.4 (2026-12-12)
 

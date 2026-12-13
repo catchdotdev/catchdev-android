@@ -28,6 +28,16 @@
             android:name="dev.catchdev.TranslucentHostActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Screens for the "Shake to Report" hint's tests (ShakeHintOnDeviceTest): a whole one, and
+             one shown as a dialog. Test APK only. -->
+        <activity
+            android:name="dev.catchdev.HintHostActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="dev.catchdev.HintDialogActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.Dialog" />
         <!-- Documents a test hands the reporter as the system picker would (TestDocuments). Test APK only. -->
         <provider
             android:name="dev.catchdev.TestDocuments"
