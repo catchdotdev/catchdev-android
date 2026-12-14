@@ -315,7 +315,7 @@ object CatchDev {
         }
 
     /**
-     * Whether the SDK shows the "Shake to Report" hint: a small capsule that slides into the
+     * Whether the SDK shows the "Shake to Report" hint: a small tile that slides into the
      * bottom corner of the screen about a second after a screen of the app resumes, when it is
      * due, and stays about four seconds. Defaults to `true`.
      *

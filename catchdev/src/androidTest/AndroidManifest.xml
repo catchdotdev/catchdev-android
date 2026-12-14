@@ -8,6 +8,7 @@
     android:versionName="1.0-test">
     <application
         android:label="Host app"
+        android:supportsRtl="true"
         android:usesCleartextTraffic="true">
         <!-- A plain host screen for the real-capture test (ScreenshotCaptureTest). Test APK only. -->
         <activity

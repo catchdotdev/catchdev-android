@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.ContextWrapper
 import android.content.res.Resources
 import android.graphics.Insets
@@ -13,11 +14,12 @@ import android.hardware.SensorManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
+import android.graphics.Rect
 import android.view.Gravity
+import android.widget.LinearLayout
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -49,6 +51,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import kotlin.math.abs
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSensor
 import java.io.File
@@ -1786,12 +1789,34 @@ class ShakeHintTest {
         val params = hint.layoutParams as FrameLayout.LayoutParams
         val density = hint.resources.displayMetrics.density
         assertEquals(Gravity.BOTTOM or Gravity.END, params.gravity)
-        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, params.width)
+        assertEquals("72 dp wide", 72 * density, params.width.toFloat(), 1f)
         assertTrue("16 dp from the side edges", params.leftMargin >= 16 * density && params.rightMargin >= 16 * density)
-        // The view is 48 dp high around a capsule of 40: its margin is 4 dp less than the capsule's 16.
-        assertTrue("16 dp from the bottom", params.bottomMargin >= 12 * density)
+        assertTrue("16 dp from the bottom", params.bottomMargin >= 16 * density)
         pass(1_000)
         assertEquals("slid in to its place", 0f, hint.translationX)
+    }
+
+    /** In a right-to-left language the end corner is the bottom left, and the tile slides in from the left. */
+    @Test
+    @Config(qualifiers = "ar-ldrtl")
+    fun inARightToLeftLanguageItIsInTheBottomLeftCornerAndSlidesFromTheLeft() {
+        // An app whose manifest says android:supportsRtl="true", as nearly every app's does.
+        context.applicationInfo.flags = context.applicationInfo.flags or ApplicationInfo.FLAG_SUPPORTS_RTL
+        phone.startSdk()
+        Robolectric.buildActivity(CafesActivity::class.java).setup().windowFocusChanged(true)
+        settle()
+        val hint = checkNotNull(hint())
+        assertEquals(View.LAYOUT_DIRECTION_RTL, hint.layoutDirection)
+        pass(1_000)
+        val decor = hint.rootView
+        assertEquals(0f, hint.translationX)
+        assertTrue("in the left half: ${hint.left} of ${decor.width}", hint.right < decor.width / 2)
+        val density = hint.resources.displayMetrics.density
+        assertEquals("16 dp from the left edge", 16 * density, hint.left.toFloat(), 1f)
+        // It goes the way it came: out past the left edge.
+        hint.slideOut {}
+        pass(1_000)
+        assertTrue("out past the left edge: ${hint.translationX}", hint.translationX <= -(hint.right).toFloat())
     }
 
     /**
@@ -1807,20 +1832,20 @@ class ShakeHintTest {
             WindowInsets.Builder().setInsets(WindowInsets.Type.systemBars(), Insets.of(left, 0, right, bottom)).build()
 
         hint.place(covered(left = 0, right = 0, bottom = 96)) // a navigation bar
-        assertEquals("16 dp above the bar, less the 4 dp the view is taller than its capsule below it", 96 + 12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals("16 dp above the bar", 96 + 16 * dp, params.bottomMargin.toFloat(), 1f)
         assertEquals(16 * dp, params.rightMargin.toFloat(), 1f)
 
         hint.place(covered(left = 0, right = 0, bottom = 900)) // the keyboard comes up
-        assertEquals(900 + 12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals(900 + 16 * dp, params.bottomMargin.toFloat(), 1f)
 
         hint.place(covered(left = 40, right = 130, bottom = 0)) // on its side: a cutout left, the bar right
-        assertEquals(12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals(16 * dp, params.bottomMargin.toFloat(), 1f)
         assertEquals(40 + 16 * dp, params.leftMargin.toFloat(), 1f)
         assertEquals(130 + 16 * dp, params.rightMargin.toFloat(), 1f)
 
         // As Android tells it: the window's views are handed what covers the window now.
         hint.context.let { it as CafesActivity }.window.decorView.dispatchApplyWindowInsets(covered(left = 0, right = 0, bottom = 300))
-        assertEquals("told by Android", 300 + 12 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals("told by Android", 300 + 16 * dp, params.bottomMargin.toFloat(), 1f)
     }
 
     /** What is typed goes on going where it went: the hint can be reached with a keyboard, and takes nothing by itself. */
@@ -1882,7 +1907,6 @@ class ShakeHintTest {
         assertFalse("not clickable", hint.isClickable || hint.isLongClickable)
         assertFalse("not focusable", hint.isFocusable || hint.isFocusableInTouchMode)
         assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, hint.descendantFocusability)
-        assertEquals("48 dp high", 48 * density, hint.minimumHeight.toFloat(), 1f)
 
         val text = hint.getChildAt(1) as TextView
         assertEquals("Shake to Report", text.text)
@@ -1892,21 +1916,72 @@ class ShakeHintTest {
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hint.getChildAt(0).importantForAccessibility)
         assertTrue(hint.getChildAt(0) is ImageView)
 
-        // A capsule 40 dp high, drawn in the middle of the 48.
-        val capsule = hint.background as InsetDrawable
-        assertTrue(capsule.drawable is GradientDrawable)
-        hint.measure(0, 0)
-        hint.layout(0, 0, hint.measuredWidth, hint.measuredHeight)
+        // The tile is the view: its background fills it, with no band around it.
+        assertTrue(hint.background is GradientDrawable)
+        laidOut(hint)
         hint.draw(Canvas(Bitmap.createBitmap(hint.width, hint.height, Bitmap.Config.ARGB_8888)))
-        assertEquals(48 * density, hint.height.toFloat(), 1f)
-        assertEquals(40 * density, capsule.drawable!!.bounds.height().toFloat(), 1f)
+        assertEquals(Rect(0, 0, hint.width, hint.height), hint.background.bounds)
+        assertEquals(72 * density, hint.width.toFloat(), 1f)
+    }
+
+    /** A square tile: the phone above the words, both in its middle, the words on two lines. */
+    @Test
+    fun itIsASquareTileWithThePhoneAboveItsWordsOnTwoLines() {
+        val hint = firstLaunchShowsTheHint()
+        laidOut(hint)
+        val (icon, text) = hint.getChildAt(0) as ImageView to hint.getChildAt(1) as TextView
+        assertEquals(LinearLayout.VERTICAL, hint.orientation)
+        assertTrue("roughly square: ${hint.width} × ${hint.height}", abs(hint.width - hint.height) <= hint.width / 8)
+        assertTrue("the phone above the words", icon.bottom <= text.top)
+        assertEquals("the phone in the middle", hint.width / 2f, (icon.left + icon.right) / 2f, 1f)
+        assertEquals(2, text.maxLines)
+        assertEquals(Gravity.CENTER_HORIZONTAL, text.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
+        // Where the words break is measured on a device: ShakeHintOnDeviceTest.
+    }
+
+    /**
+     * A large font size grows the whole tile, the words, the phone and the tile together, so the
+     * words keep their two lines: up to a quarter larger, however large the font, as on iOS.
+     */
+    @Test
+    @Config(fontScale = 1.15f)
+    fun aLargerFontGrowsTheTileWithItsWords() {
+        val hint = firstLaunchShowsTheHint()
+        laidOut(hint)
+        val density = hint.resources.displayMetrics.density
+        assertEquals(1.15f, hint.growth, 0.01f)
+        assertEquals("72 dp × 1.15", 72 * 1.15f * density, hint.width.toFloat(), 1f)
+        assertEquals("13 sp × 1.15", 13 * 1.15f * density, (hint.getChildAt(1) as TextView).textSize, 0.5f)
+        assertEquals("20 dp × 1.15", 20 * 1.15f * density, hint.getChildAt(0).width.toFloat(), 1f)
+        assertTrue("as high as it needs: ${hint.height}", hint.height >= hint.width)
+    }
+
+    @Test
+    @Config(fontScale = 2f)
+    fun theLargestFontGrowsItAQuarterAndNoMore() {
+        val hint = firstLaunchShowsTheHint()
+        laidOut(hint)
+        val density = hint.resources.displayMetrics.density
+        assertEquals(1.25f, hint.growth, 0.01f)
+        assertEquals("72 dp × 1.25", 90 * density, hint.width.toFloat(), 1f)
+        assertEquals("13 sp × 1.25", 16.25f * density, (hint.getChildAt(1) as TextView).textSize, 0.5f)
+        assertEquals("20 dp × 1.25", 25 * density, hint.getChildAt(0).width.toFloat(), 1f)
+    }
+
+    /** As the window's root view lays it out: at its own width, as high as it needs. */
+    private fun laidOut(hint: ShakeHintView) {
+        hint.measure(
+            View.MeasureSpec.makeMeasureSpec(hint.tileWidthPx, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        hint.layout(0, 0, hint.measuredWidth, hint.measuredHeight)
     }
 
     @Test
     @Config(qualifiers = "notnight")
     fun onALightScreenItIsDarkWithLightWords() {
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFF18181B.toInt(), hint.capsuleColor)
+        assertEquals(0xFF18181B.toInt(), hint.tileColor)
         assertEquals(0xFFFAFAFA.toInt(), hint.contentColor)
         assertEquals("a radius of 14 dp", 14 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
         assertEquals(hint.contentColor, (hint.getChildAt(1) as TextView).currentTextColor)
@@ -1917,7 +1992,7 @@ class ShakeHintTest {
     @Config(qualifiers = "night")
     fun onADarkScreenItIsLightWithDarkWords() {
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFFFAFAFA.toInt(), hint.capsuleColor)
+        assertEquals(0xFFFAFAFA.toInt(), hint.tileColor)
         assertEquals(0xFF18181B.toInt(), hint.contentColor)
     }
 
@@ -1926,7 +2001,7 @@ class ShakeHintTest {
     fun anAppThatSaysItIsDarkGetsTheDarkScreensHint() {
         CatchDev.reporterAppearance = ReporterAppearance.DARK
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFFFAFAFA.toInt(), hint.capsuleColor)
+        assertEquals(0xFFFAFAFA.toInt(), hint.tileColor)
     }
 
     @Test
@@ -1934,14 +2009,14 @@ class ShakeHintTest {
     fun theDashboardsColoursAndRadiusAreUsed() {
         answer = { config(""""enabled":true,"cornerRadius":6,"backgroundColor":"#1D4ED8","textColor":"#FEF3C7"""") }
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFF1D4ED8.toInt(), hint.capsuleColor)
+        assertEquals(0xFF1D4ED8.toInt(), hint.tileColor)
         assertEquals(0xFFFEF3C7.toInt(), hint.contentColor)
         assertEquals(6 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
         assertEquals(hint.contentColor, (hint.getChildAt(1) as TextView).currentTextColor)
         assertEquals(hint.contentColor, (hint.getChildAt(0) as ImageView).imageTintList!!.defaultColor)
-        val capsule = (hint.background as InsetDrawable).drawable as GradientDrawable
-        assertEquals(hint.capsuleColor, capsule.color!!.defaultColor)
-        assertEquals(hint.cornerRadiusPx, capsule.cornerRadius)
+        val tile = hint.background as GradientDrawable
+        assertEquals(hint.tileColor, tile.color!!.defaultColor)
+        assertEquals(hint.cornerRadiusPx, tile.cornerRadius)
     }
 
     @Test
@@ -1949,22 +2024,24 @@ class ShakeHintTest {
     fun oneColourAloneFromTheBackendIsTheHintsOwnTwo() {
         answer = { config(""""enabled":true,"backgroundColor":"teal","textColor":"#FEF3C7"""") }
         val hint = firstLaunchShowsTheHint()
-        assertEquals("a colour that is no colour is the hint's own", 0xFF18181B.toInt(), hint.capsuleColor)
+        assertEquals("a colour that is no colour is the hint's own", 0xFF18181B.toInt(), hint.tileColor)
         assertEquals("and so is the one beside it: they are a pair", 0xFFFAFAFA.toInt(), hint.contentColor)
     }
 
     @Test
-    fun theRadiusIsAtMostHalfTheCapsulesHeight() {
+    fun theDashboardsLargestRadiusIsKeptAndAnyLargerIsHalfTheTile() {
         answer = { config(""""enabled":true,"cornerRadius":24""") }
         val hint = firstLaunchShowsTheHint()
-        assertEquals(20 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
+        assertEquals("the dashboard's 24: nearly round", 24 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
+        val round = ShakeHintView(hint.context, ShakeHintConfig(enabled = true, cornerRadiusDp = 60f), dark = false)
+        assertEquals("a circle at most", round.tileWidthPx / 2f, round.cornerRadiusPx)
     }
 
     @Test
     fun aLabelTooLongForTheWindowEndsInAnEllipsis() {
         val hint = firstLaunchShowsTheHint()
         val text = hint.getChildAt(1) as TextView
-        assertEquals(1, text.maxLines)
+        assertEquals("two lines at most", 2, text.maxLines)
         assertEquals(TextUtils.TruncateAt.END, text.ellipsize)
     }
 

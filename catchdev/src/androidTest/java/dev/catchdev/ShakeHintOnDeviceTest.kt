@@ -148,7 +148,9 @@ class ShakeHintOnDeviceTest {
                     assertEquals("16 dp from the end edge", decor.width - clear.right - margin, at.right.toFloat(), 2f)
                 }
                 assertTrue("in the bottom half", at.top > decor.height / 2)
-                assertTrue("48 dp high", at.height() >= 48 * activity.resources.displayMetrics.density - 1)
+                val density = activity.resources.displayMetrics.density
+                assertEquals("72 dp wide, grown with the font size: ${(hint as ShakeHintView).growth}", 72 * hint.growth * density, at.width().toFloat(), 1f)
+                assertTrue("a square tile at least: ${at.width()} × ${at.height()}", at.height() >= at.width() - 1)
                 assertFalse("it did not take the focus", hint.isFocused)
                 assertEquals("Shake to Report", hint.contentDescription)
             }
@@ -306,14 +308,13 @@ class ShakeHintOnDeviceTest {
             val hint = awaitHint(scenario)
             awaitSlidIn(scenario, hint)
             var bar = 0
-            var capsuleBelow = 0f
+            var tileBelow = 0f
             scenario.onActivity { activity ->
                 val decor = activity.window.decorView
                 val density = activity.resources.displayMetrics.density
                 bar = barsAndCutout(decor).bottom
-                // The view is 48 dp high around a capsule of 40: the capsule's edge is 4 dp inside it.
-                capsuleBelow = decor.height - hint.bottom + 4 * density
-                assertEquals("the capsule is 16 dp above the navigation bar ($bar px)", bar + 16 * density, capsuleBelow, 2f)
+                tileBelow = (decor.height - hint.bottom).toFloat() // the view is the tile, edge to edge
+                assertEquals("the tile is 16 dp above the navigation bar ($bar px)", bar + 16 * density, tileBelow, 2f)
             }
             assumeTrue("this device's navigation bar takes room at the bottom", bar > 0)
 
@@ -326,9 +327,9 @@ class ShakeHintOnDeviceTest {
                 scenario.onActivity { activity ->
                     val decor = activity.window.decorView
                     barNow = barsAndCutout(decor).bottom
-                    gap = decor.height - hint.bottom + 4 * activity.resources.displayMetrics.density
+                    gap = (decor.height - hint.bottom).toFloat()
                 }
-                if (barNow == 0 && gap < capsuleBelow - 2f) break
+                if (barNow == 0 && gap < tileBelow - 2f) break
                 SystemClock.sleep(100)
             }
             assumeTrue("this device hid its navigation bar", barNow == 0)
@@ -417,6 +418,34 @@ class ShakeHintOnDeviceTest {
     }
 
     /** A keyboard's Tab and a D-pad go from tab to tab, and never to the hint. */
+    /**
+     * A square tile: the phone above its words, which a device sets as "Shake to" over "Report",
+     * centred, with nothing cut off, at the font size the device has.
+     */
+    @Test
+    fun itIsASquareTileWithThePhoneAboveShakeToOverReport() {
+        ActivityScenario.launch(HintHostActivity::class.java).use { scenario ->
+            val hint = awaitHint(scenario) as ShakeHintView
+            awaitSlidIn(scenario, hint)
+            scenario.onActivity {
+                val icon = hint.getChildAt(0)
+                val text = hint.getChildAt(1) as TextView
+                val lines = (0 until text.layout.lineCount).map { line ->
+                    text.text.subSequence(text.layout.getLineStart(line), text.layout.getLineEnd(line)).toString().trim()
+                }
+                assertEquals("its words, at a font scale of ${it.resources.configuration.fontScale}", listOf("Shake to", "Report"), lines)
+                assertEquals("nothing cut off", 0, (0 until text.layout.lineCount).sumOf { line -> text.layout.getEllipsisCount(line) })
+                assertTrue("roughly square: ${hint.width} × ${hint.height}", abs(hint.width - hint.height) <= hint.width / 8)
+                assertTrue("the phone above the words", icon.bottom <= text.top)
+                assertEquals("the phone in the middle", hint.width / 2f, (icon.left + icon.right) / 2f, 1.5f)
+                for (line in lines.indices) {
+                    val middle = (text.layout.getLineLeft(line) + text.layout.getLineRight(line)) / 2
+                    assertEquals("line ${line + 1} in the middle", text.width / 2f, middle, 1.5f)
+                }
+            }
+        }
+    }
+
     /**
      * A screen reader is told the words as the hint slides in, and the tree it explores has no
      * hint: a double tap on a node that takes no click is a tap at its middle, which would reach

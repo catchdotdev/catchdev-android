@@ -109,8 +109,8 @@ The full options reference, including a failed-request recorder for OkHttp:
 
 ## The shake hint
 
-People don't know that they can shake your app. So the SDK tells them: a small capsule that reads
-**Shake to Report** slides into the bottom corner of the screen about a second after a screen of
+People don't know that they can shake your app. So the SDK tells them: a small square tile, a shaking
+phone above the words **Shake to Report** on two lines, slides into the bottom corner of the screen about a second after a screen of
 your app resumes, when the hint is due, stays about four seconds, and slides out. It is on by
 default, and needs no code.
 
@@ -129,8 +129,9 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
 - **How often.** At most once in `shakeHintIntervalDays` days, counted on the device from the last
   time it showed. `0` shows it at every launch of the app: once per process, and not again when
   the app comes back to the front. A negative value is `0`.
-- **How it looks.** Set its background colour, its text colour and its corner radius in the
-  catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
+- **How it looks.** A tile 72 dp wide and about as high, larger with a large font size (up to
+  90 dp). Set its background colour, its text colour and its corner radius (0 to 24 dp; 14 by
+  default) in the catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
   install at once. Left alone, it is dark on a light screen and light on a dark one, as
   [`reporterAppearance`](#api) says.
 - **When it shows.** The SDK looks each time one of your activities resumes, a second after it.
@@ -144,8 +145,8 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
 - **Its words.** The text is the string resource `catchdev_shake_hint` ("Shake to Report"). To
   change it, or to translate it, give a string of the same name in your app's resources, such as
   `<string name="catchdev_shake_hint">Shake to send feedback</string>` in
-  `res/values/strings.xml` and in each `values-<language>` folder you have. A text too long for
-  the screen ends in an ellipsis.
+  `res/values/strings.xml` and in each `values-<language>` folder you have. It is set on two lines
+  at most, centred, and a longer text ends in an ellipsis: keep it to two or three short words.
 - **What it fetches.** The SDK reads those settings with one small request
   (`GET <endpoint>/api/v1/feedback/config`) when your app comes to the foreground, and keeps the
   answer on the device. Once it has an answer it asks again a day later at the earliest. After a

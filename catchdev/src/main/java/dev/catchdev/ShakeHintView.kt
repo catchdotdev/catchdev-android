@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
@@ -26,8 +25,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * The "Shake to Report" hint: a small capsule with a phone and three words, in the bottom end
- * corner of the app's own window. Plain Views built in code, so it sits in any activity: a plain
+ * The "Shake to Report" hint: a small square tile, a shaking phone above its words on two lines,
+ * in the bottom end corner of the app's own window. Plain Views built in code, so it sits in any activity: a plain
  * one, an AppCompat one, or one whose content is Compose.
  *
  * It is a notice, not a control. It takes no touch: every one goes through to the app's view under
@@ -37,17 +36,32 @@ import kotlin.math.roundToInt
  * node that takes no click is a tap at its middle, which would reach the app's view under it. It
  * needs no permission: it is a child of the activity's own root view.
  *
- * The capsule is [CAPSULE_HEIGHT_DP] high, drawn in the middle of a view [VIEW_HEIGHT_DP] high.
- * The text can be replaced by the app: it is the string resource `catchdev_shake_hint`, which an
- * app overrides by giving a string of the same name in its own resources. A text too long for the
- * window ends in an ellipsis.
+ * The tile is [TILE_DP] wide and at least as high, and grows with the person's font size up to
+ * [MOST_GROWTH] times that ([tileWidthPx]); the view is the tile, with no margin of its own around
+ * it. The text can be replaced by the app: it is the string resource `catchdev_shake_hint`, which
+ * an app overrides by giving a string of the same name in its own resources. It wraps to two lines
+ * at most, and a longer one ends in an ellipsis.
  */
 @SuppressLint("ViewConstructor")
 internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Boolean) : LinearLayout(context) {
     /** What it was drawn with. Read by the tests. */
-    val capsuleColor: Int = config.backgroundColor ?: if (dark) LIGHT else DARK
+    val tileColor: Int = config.backgroundColor ?: if (dark) LIGHT else DARK
     val contentColor: Int = config.textColor ?: if (dark) DARK else LIGHT
-    val cornerRadiusPx: Float = min(config.cornerRadiusDp, CAPSULE_HEIGHT_DP / 2f) * resources.displayMetrics.density
+
+    /**
+     * How much the person's font size grows the tile: what [TEXT_SP] becomes on this device (Android
+     * 14 grows large sizes less than small ones), from 1 to [MOST_GROWTH]. The words, the phone and
+     * the tile grow together, so the words keep their two lines in it.
+     */
+    val growth: Float = run {
+        val metrics = resources.displayMetrics
+        val grown = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, TEXT_SP, metrics) / (TEXT_SP * metrics.density)
+        grown.coerceIn(1f, MOST_GROWTH)
+    }
+
+    /** [TILE_DP], grown by [growth]. */
+    val tileWidthPx: Int = (TILE_DP * growth * resources.displayMetrics.density).roundToInt()
+    val cornerRadiusPx: Float = min(config.cornerRadiusDp * resources.displayMetrics.density, tileWidthPx / 2f)
 
     private val icon = ImageView(context)
     private var wiggle: ObjectAnimator? = null
@@ -58,17 +72,15 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
     init {
         val label = context.getString(R.string.catchdev_shake_hint)
         id = R.id.catchdev_shake_hint
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        minimumHeight = dp(VIEW_HEIGHT_DP)
-        val capsule = GradientDrawable().apply {
-            setColor(capsuleColor)
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        minimumHeight = tileWidthPx // square at least, also for words that take one line
+        background = GradientDrawable().apply {
+            setColor(tileColor)
             cornerRadius = cornerRadiusPx
         }
-        val band = dp(VIEW_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
-        background = InsetDrawable(capsule, 0, band, 0, band)
-        setPaddingRelative(dp(12), 0, dp(14), 0) // after the background, which sets a padding of its own
-        elevation = dp(4).toFloat() // the shadow follows the capsule: an inset drawable's outline is its content's
+        setPadding(dp(6), dp(10), dp(6), dp(10)) // after the background, which sets a padding of its own
+        elevation = dp(4).toFloat()
         isClickable = false
         isFocusable = false
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
@@ -79,19 +91,21 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         icon.setImageResource(R.drawable.catchdev_ic_shake)
         icon.imageTintList = ColorStateList.valueOf(contentColor)
         icon.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(icon, LayoutParams(dp(18), dp(18)))
+        val iconSize = (ICON_DP * growth * resources.displayMetrics.density).roundToInt()
+        addView(icon, LayoutParams(iconSize, iconSize))
 
         val text = TextView(context).apply {
             this.text = label
             setTextColor(contentColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, TEXT_SP * growth * resources.displayMetrics.density)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            maxLines = 1
+            gravity = Gravity.CENTER_HORIZONTAL
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        addView(text, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
     }
 
     /** Text, never a button, wherever a tool that lists every view finds it: it does nothing when pressed. */
@@ -124,7 +138,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         val decor = activity.window?.decorView as? FrameLayout ?: return false
         val insets = decor.rootWindowInsets ?: return false
         val params = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            tileWidthPx,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END,
         )
@@ -136,7 +150,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
 
         val (left, right, _) = keepClearOf(insets)
         val margin = dp(MARGIN_DP)
-        measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        measure(MeasureSpec.makeMeasureSpec(tileWidthPx, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         val rightToLeft = decor.layoutDirection == View.LAYOUT_DIRECTION_RTL
         val distance = (measuredWidth + margin + if (rightToLeft) left else right).toFloat()
         offScreen = if (rightToLeft) -distance else distance
@@ -159,8 +173,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         val params = layoutParams as? FrameLayout.LayoutParams ?: return
         val (left, right, bottom) = keepClearOf(insets)
         val margin = dp(MARGIN_DP)
-        // The view is taller than the capsule it draws: the margin is the capsule's.
-        val below = bottom + margin - dp(VIEW_HEIGHT_DP - CAPSULE_HEIGHT_DP) / 2
+        val below = bottom + margin
         if (params.leftMargin == left + margin && params.rightMargin == right + margin && params.bottomMargin == below) return
         params.setMargins(left + margin, 0, right + margin, below)
         if (parent != null) layoutParams = params // asks for a layout
@@ -235,8 +248,13 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     companion object {
-        const val CAPSULE_HEIGHT_DP = 40
-        const val VIEW_HEIGHT_DP = 48
+        /** The tile's width at the default font size, as the iOS SDK's (72 pt). */
+        const val TILE_DP = 72
+        const val ICON_DP = 20
+        const val TEXT_SP = 13f
+
+        /** How much a large font size grows it: words to 16 sp, the phone to 25 dp, as on iOS. */
+        const val MOST_GROWTH = 1.25f
         const val MARGIN_DP = 16
         const val SLIDE_MS = 250L
 
