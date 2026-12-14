@@ -144,7 +144,7 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   next screen or once the dialog is gone, at most three times in one run of the app.
 - **Its words.** The text is the string resource `catchdev_shake_hint` ("Shake to Report"). To
   change it, or to translate it, give a string of the same name in your app's resources, such as
-  `<string name="catchdev_shake_hint">Shake to send feedback</string>` in
+  `<string name="catchdev_shake_hint">Shake for help</string>` in
   `res/values/strings.xml` and in each `values-<language>` folder you have. It is set on two lines
   at most, centred, and a longer text ends in an ellipsis: keep it to two or three short words.
 - **What it fetches.** The SDK reads those settings with one small request

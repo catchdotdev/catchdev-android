@@ -4,8 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Point
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
@@ -220,14 +224,22 @@ class ExampleAppTest {
         try {
             // What the SDK keeps about the hint: without it, this is a first launch.
             File(context.noBackupFilesDir, "catchdev/shake-hint.json").delete()
-            launchApp("test-key", server.url("/").toString()).use {
+            launchApp("test-key", server.url("/").toString()).use { scenario ->
                 val hint = withContentDescription("Shake to Report")
                 assertTrue("the hint came up", shownWithin(hint, 20_000))
-                try {
-                    onView(hint).withFailureHandler(FailureHandler { error, _ -> throw error }).perform(click())
-                } catch (error: Throwable) {
-                    // Gone before the tap on a busy machine: the tap went to the app all the same.
+                val middle = awaitTheHintsMiddleOnceInPlace(scenario)
+
+                // CafeFinder's own view under the hint's middle notes each touch that reaches it.
+                val reached = java.util.concurrent.atomic.AtomicInteger()
+                scenario.onActivity { activity ->
+                    val under = viewUnder(activity.findViewById(android.R.id.content), middle)
+                    under.setOnTouchListener { _, event ->
+                        if (event.actionMasked == MotionEvent.ACTION_DOWN) reached.incrementAndGet()
+                        false // only noted: the view handles it as it would
+                    }
                 }
+                tapOnTheScreenAt(middle)
+                assertEquals("the tap on the hint reached CafeFinder's view under it", 1, reached.get())
                 assertFalse("a tap on the hint opened the reporter", shownWithin(tagged("catchdev.reporter.message"), 3_000))
             }
 
@@ -378,6 +390,56 @@ class ExampleAppTest {
     }
 
     private fun tagged(value: String): Matcher<View> = withTagValue(equalTo(value as Any))
+
+    /** Where on the screen the hint's middle is once it has slid into place, and it is still up. */
+    private fun awaitTheHintsMiddleOnceInPlace(scenario: ActivityScenario<MainActivity>): Point {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (true) {
+            var middle: Point? = null
+            scenario.onActivity { activity ->
+                val hint = saying(activity.window.decorView, "Shake to Report") // by its words: R8 keeps no R class of the SDK's
+                if (hint != null && hint.translationX == 0f && hint.isAttachedToWindow) {
+                    val at = IntArray(2).also(hint::getLocationOnScreen)
+                    middle = Point(at[0] + hint.width / 2, at[1] + hint.height / 2)
+                }
+            }
+            middle?.let { return it }
+            check(SystemClock.uptimeMillis() < deadline) { "the hint did not slide into place" }
+            SystemClock.sleep(50)
+        }
+    }
+
+    /** The view below [root] whose content description is [words]. */
+    private fun saying(root: View, words: String): View? {
+        if (root.contentDescription?.toString() == words) return root
+        if (root is ViewGroup) for (index in 0 until root.childCount) saying(root.getChildAt(index), words)?.let { return it }
+        return null
+    }
+
+    /** The front-most visible view of the app's own, below [root], whose bounds hold [point]. */
+    private fun viewUnder(root: View, point: Point): View {
+        if (root is ViewGroup) {
+            for (index in root.childCount - 1 downTo 0) {
+                val child = root.getChildAt(index)
+                if (child.visibility != View.VISIBLE) continue
+                val at = IntArray(2).also(child::getLocationOnScreen)
+                if (Rect(at[0], at[1], at[0] + child.width, at[1] + child.height).contains(point.x, point.y)) return viewUnder(child, point)
+            }
+        }
+        return root
+    }
+
+    /** A finger down and up at [point], as a person's tap reaches the window in front. */
+    private fun tapOnTheScreenAt(point: Point) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x.toFloat(), point.y.toFloat(), 0)
+            instrumentation.sendPointerSync(event)
+            event.recycle()
+        }
+        instrumentation.waitForIdleSync()
+    }
 
     private companion object {
         /** Where the SDK asks how the hint looks. */

@@ -2071,6 +2071,16 @@ class ShakeHintTest {
         assertEquals(OWN_WORDS, hint.contentDescription)
     }
 
+    /** The README's example of an app's own words is the one the device test measures in the tile. */
+    @Test
+    fun theReadmesExampleIsTheWordsTheDeviceTestMeasures() {
+        val readme = File("../README.md").takeIf { it.exists() } ?: File("README.md")
+        assertTrue(
+            "the README's example is \"Shake for help\", which ShakeHintOnDeviceTest.theReadmesExampleOfOwnWordsFitsTheTile measures",
+            readme.readText().contains("<string name=\"catchdev_shake_hint\">Shake for help</string>"),
+        )
+    }
+
     // MARK: - A tap, and the screenshot
 
     /**

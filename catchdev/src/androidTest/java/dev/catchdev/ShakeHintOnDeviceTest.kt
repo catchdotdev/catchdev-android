@@ -17,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ImageView
 import android.widget.TextView
@@ -447,6 +448,29 @@ class ShakeHintOnDeviceTest {
     }
 
     /**
+     * The README's example of an app's own words fits the tile at the device's font size: two short
+     * lines, nothing cut off. (`ShakeHintTest` keeps the README and [ReadmeWordsHostActivity.WORDS]
+     * the same.)
+     */
+    @Test
+    fun theReadmesExampleOfOwnWordsFitsTheTile() {
+        ActivityScenario.launch(ReadmeWordsHostActivity::class.java).use { scenario ->
+            val hint = awaitHint(scenario) as ShakeHintView
+            awaitSlidIn(scenario, hint)
+            scenario.onActivity {
+                val text = hint.getChildAt(1) as TextView
+                assertEquals(ReadmeWordsHostActivity.WORDS, text.text.toString())
+                val lines = (0 until text.layout.lineCount).map { line ->
+                    text.text.subSequence(text.layout.getLineStart(line), text.layout.getLineEnd(line)).toString().trim()
+                }
+                val cut = (0 until text.layout.lineCount).sumOf { line -> text.layout.getEllipsisCount(line) }
+                assertEquals("nothing cut off of $lines at a font scale of ${it.resources.configuration.fontScale}", 0, cut)
+                assertTrue("two lines at most: $lines", lines.size <= 2)
+            }
+        }
+    }
+
+    /**
      * A screen reader is told the words as the hint slides in, and the tree it explores has no
      * hint: a double tap on a node that takes no click is a tap at its middle, which would reach
      * the tab under it. A tool that asks Android for every view (UI tests, with
@@ -479,6 +503,30 @@ class ShakeHintOnDeviceTest {
             }
         } finally {
             automation.serviceInfo = before
+        }
+    }
+
+    /**
+     * As it slides in, the hint's words reach an accessibility service as an announcement: what a
+     * screen reader says. Listened for as a service hears it, through UiAutomation.
+     */
+    @Test
+    fun aScreenReaderIsToldTheWordsAsItSlidesIn() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation // connected first: the app then has a service to tell
+        val told = CopyOnWriteArrayList<String>()
+        automation.setOnAccessibilityEventListener { event ->
+            if (event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT) told += event.text.joinToString()
+        }
+        try {
+            ActivityScenario.launch(HintHostActivity::class.java).use { scenario ->
+                val hint = awaitHint(scenario)
+                awaitSlidIn(scenario, hint)
+                waitFor({ "an announcement of the words (heard: $told)" }) { told.takeIf { "Shake to Report" in it } }
+                SystemClock.sleep(500)
+                assertEquals("said once", 1, told.count { it == "Shake to Report" })
+            }
+        } finally {
+            automation.setOnAccessibilityEventListener(null)
         }
     }
 

@@ -44,6 +44,25 @@ open class HintHostActivity : Activity() {
     }
 }
 
+/**
+ * The same screen in an app that gives the hint words of its own, as an app's `strings.xml` does:
+ * the README's example ([WORDS]).
+ */
+class ReadmeWordsHostActivity : HintHostActivity() {
+    @Suppress("DEPRECATION")
+    override fun getResources(): android.content.res.Resources {
+        val real = super.getResources()
+        return object : android.content.res.Resources(real.assets, real.displayMetrics, real.configuration) {
+            override fun getText(id: Int): CharSequence = if (id == R.string.catchdev_shake_hint) WORDS else super.getText(id)
+        }
+    }
+
+    companion object {
+        /** The README's example of words of an app's own: keep the two the same. */
+        const val WORDS = "Shake for help"
+    }
+}
+
 /** The same screen shown as a dialog: a small window that floats over the app (its theme, in the manifest). */
 class HintDialogActivity : HintHostActivity()
 
