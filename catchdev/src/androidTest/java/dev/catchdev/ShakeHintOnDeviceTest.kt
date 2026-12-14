@@ -432,14 +432,21 @@ class ShakeHintOnDeviceTest {
             ActivityScenario.launch(BottomBarHostActivity::class.java).use { scenario ->
                 val hint = awaitHint(scenario)
                 awaitSlidIn(scenario, hint)
-                assertTrue("the tabs are in the tree", nodesSaying(automation.rootInActiveWindow, "Favourites").isNotEmpty())
+                android.util.Log.i("CatchDevTest", "UiAutomation's flags as it comes: 0x" + Integer.toHexString(before.flags))
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    flags = flags and AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS.inv() // as a screen reader asks
+                }
+                waitFor({ "the bottom bar's tabs in the tree (seen: ${wordsIn(automation.rootInActiveWindow)})" }) {
+                    nodesSaying(automation.rootInActiveWindow, "Favourites").takeIf { it.isNotEmpty() }
+                }
                 assertEquals("what a screen reader explores", emptyList<String>(), nodesSaying(automation.rootInActiveWindow, "Shake to Report"))
 
                 automation.serviceInfo = automation.serviceInfo.apply {
                     flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
                 }
-                val found = waitFor { nodesSaying(automation.rootInActiveWindow, "Shake to Report").takeIf { it.isNotEmpty() } }
-                assertEquals("found by its words, as text that takes no click or focus", listOf("${TextView::class.java.name} clickable=false focusable=false"), found)
+                val found = waitFor({ "the hint, asked for with every view" }) { nodesSaying(automation.rootInActiveWindow, "Shake to Report").takeIf { it.isNotEmpty() } }
+                // The hint, then its words' own view: text, and neither takes a click or the focus.
+                assertEquals("found by its words, as text that takes no click or focus", List(2) { "${TextView::class.java.name} clickable=false focusable=false" }, found)
             }
         } finally {
             automation.serviceInfo = before
@@ -449,7 +456,8 @@ class ShakeHintOnDeviceTest {
     /** What each node that says [words] is, at [from] or below it, of those a person can see. */
     private fun nodesSaying(from: AccessibilityNodeInfo?, words: String): List<String> {
         if (from == null) return emptyList()
-        val here = if (from.isVisibleToUser && (from.text?.toString() == words || from.contentDescription?.toString() == words)) {
+        val says = listOfNotNull(from.text, from.contentDescription).any { it.toString().equals(words, ignoreCase = true) }
+        val here = if (from.isVisibleToUser && says) {
             listOf("${from.className} clickable=${from.isClickable} focusable=${from.isFocusable}")
         } else {
             emptyList()
@@ -457,11 +465,18 @@ class ShakeHintOnDeviceTest {
         return here + (0 until from.childCount).flatMap { nodesSaying(from.getChild(it), words) }
     }
 
-    private fun <T : Any> waitFor(timeoutMs: Long = 5_000, what: () -> T?): T {
+    /** Every word in the tree at [from], for a failure's message. */
+    private fun wordsIn(from: AccessibilityNodeInfo?): List<String> {
+        if (from == null) return listOf("no window")
+        val here = listOfNotNull(from.text, from.contentDescription).map { it.toString() }
+        return here + (0 until from.childCount).flatMap { wordsIn(from.getChild(it)) }
+    }
+
+    private fun <T : Any> waitFor(what: () -> String, timeoutMs: Long = 5_000, found: () -> T?): T {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (true) {
-            what()?.let { return it }
-            check(SystemClock.uptimeMillis() < deadline) { "not within ${timeoutMs / 1000} s" }
+            found()?.let { return it }
+            check(SystemClock.uptimeMillis() < deadline) { "${what()}: not within ${timeoutMs / 1000} s" }
             SystemClock.sleep(100)
         }
     }
