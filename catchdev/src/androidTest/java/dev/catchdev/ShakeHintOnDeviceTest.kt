@@ -449,7 +449,7 @@ class ShakeHintOnDeviceTest {
     /** What each node that says [words] is, at [from] or below it, of those a person can see. */
     private fun nodesSaying(from: AccessibilityNodeInfo?, words: String): List<String> {
         if (from == null) return emptyList()
-        val here = if (from.isVisibleToUser && (words.contentEquals(from.text) || words.contentEquals(from.contentDescription))) {
+        val here = if (from.isVisibleToUser && (from.text?.toString() == words || from.contentDescription?.toString() == words)) {
             listOf("${from.className} clickable=${from.isClickable} focusable=${from.isFocusable}")
         } else {
             emptyList()
