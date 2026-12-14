@@ -158,7 +158,10 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   when the dashboard says off; while the reporter is open; and on an activity shown as a dialog
   (a floating window).
 - **In your own UI tests.** The hint is a view in your activity's window, so a screenshot test
-  sees it, and a test that counts the views in a corner finds it (taps go through it). Set
+  sees it, and a test that counts the views in a corner finds it (taps go through it). Espresso
+  finds it with `withId(dev.catchdev.R.id.catchdev_shake_hint)`. It is left out of what a screen
+  reader explores, so a test that reads the accessibility tree (UI Automator, `UiAutomation`)
+  finds it only when it asks for every view (`FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`). Set
   `CatchDev.isShakeHintEnabled = false` in your tests' setup, or in the `Application` your tests
   run with.
 - **If it fails.** Nothing the hint does can stop your app: whatever goes wrong while it is built
@@ -167,7 +170,8 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   Accessibility, **Time to take action** (Android 10 and later).
 - **Where it is.** In the window of the activity in front, clear of the system bars, the cutout
   and the keyboard. It takes no touches and no focus, and it is never in a report's screenshot. A
-  screen reader reads its words as text, not as a button. When animations are turned off on the
+  screen reader says its words once as it appears, and finds nothing there to focus or double-tap.
+  When animations are turned off on the
   device it appears and disappears without sliding.
 - Call `start` in your `Application`, or in your first activity's `onCreate`. Started later than
   that, with a screen already showing, the SDK does not know that screen: it asks for the

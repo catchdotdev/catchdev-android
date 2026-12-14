@@ -249,6 +249,9 @@ internal class ShakeHint(
 
     /** Main thread: [activity] left the front, or is gone. The hint goes with it, at once. */
     fun left(activity: Activity) = guarded("a screen leaving") {
+        // A screen beside the one in front may be the one waiting for the focus: it waits no more,
+        // and nothing of the SDK's keeps it once it is gone.
+        if (awaitingFocus?.first?.get() === activity.window?.decorView) stopWaitingForTheFocus()
         // With two of the app's screens side by side, the hint may be in the one that is not [front].
         if (view?.context === activity) remove()
         if (front?.get() !== activity) return@guarded
@@ -272,9 +275,11 @@ internal class ShakeHint(
         val decor = activity.window?.decorView ?: return
         if (awaitingFocus?.first?.get() === decor) return
         stopWaitingForTheFocus()
+        val screen = WeakReference(activity) // the SDK keeps the listener: it must not keep the screen
         val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
             guarded("the window getting the focus") {
-                if (!focused || front?.get() !== activity) return@guarded
+                val waiting = screen.get()
+                if (!focused || waiting == null || front?.get() !== waiting) return@guarded
                 stopWaitingForTheFocus() // the observer's list is a copy while it calls: safe here
                 resumedAt = SystemClock.uptimeMillis() // a second from now, as from a screen just opened
                 lookSoon()

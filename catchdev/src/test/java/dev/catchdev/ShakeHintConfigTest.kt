@@ -324,6 +324,31 @@ class ShakeHintConfigTest {
     }
 
     /**
+     * What writes left beside the file and never moved into place (0.2.5's fixed name, or one of a
+     * process killed while it wrote) is deleted at a process's first read. One written within the
+     * last minute may be another process's write under way, and is left.
+     */
+    @Test
+    fun filesLeftBesideItByOldWritesAreDeletedAtTheFirstRead() {
+        file.parentFile!!.mkdirs()
+        val hourAgo = System.currentTimeMillis() - 60 * 60 * 1_000L
+        val fixedName = File(file.path + ".tmp").apply { writeText("{") }
+        val killed = File(file.path + ".1234.tmp").apply { writeText("{") }
+        for (old in listOf(fixedName, killed)) assertTrue(old.setLastModified(hourAgo))
+        val underWay = File(file.path + ".5678.tmp").apply { writeText("{") }
+        val someoneElses = File(file.parentFile, "outbox.tmp").apply { writeText("{") }
+        assertTrue(someoneElses.setLastModified(hourAgo))
+        ShakeHintStore.forgetSweepForTesting()
+
+        ShakeHintStore(file).read()
+
+        assertFalse("0.2.5's", fixedName.exists())
+        assertFalse("a killed write's", killed.exists())
+        assertTrue("a write under way is left", underWay.exists())
+        assertTrue("files not the hint's are left", someoneElses.exists())
+    }
+
+    /**
      * Two processes of one app (a `:remote` service beside the app) may write the file at the same
      * moment. Each writes beside it under a name of its own, so neither moves the other's half
      * written file into place. Here the other process is half way through its write when this one

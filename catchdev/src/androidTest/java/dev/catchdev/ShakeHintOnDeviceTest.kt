@@ -1,5 +1,6 @@
 package dev.catchdev
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -16,7 +17,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
@@ -414,6 +417,55 @@ class ShakeHintOnDeviceTest {
     }
 
     /** A keyboard's Tab and a D-pad go from tab to tab, and never to the hint. */
+    /**
+     * A screen reader is told the words as the hint slides in, and the tree it explores has no
+     * hint: a double tap on a node that takes no click is a tap at its middle, which would reach
+     * the tab under it. A tool that asks Android for every view (UI tests, with
+     * `FLAG_INCLUDE_NOT_IMPORTANT_VIEWS`) still finds it by its words, as text.
+     */
+    @Test
+    fun aScreenReaderFindsNoHintToDoubleTapAndATestThatAsksForEveryViewFindsItsWords() {
+        CatchDev.shakeHint.visibleMs = 120_000
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val before = automation.serviceInfo
+        try {
+            ActivityScenario.launch(BottomBarHostActivity::class.java).use { scenario ->
+                val hint = awaitHint(scenario)
+                awaitSlidIn(scenario, hint)
+                assertTrue("the tabs are in the tree", nodesSaying(automation.rootInActiveWindow, "Favourites").isNotEmpty())
+                assertEquals("what a screen reader explores", emptyList<String>(), nodesSaying(automation.rootInActiveWindow, "Shake to Report"))
+
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                }
+                val found = waitFor { nodesSaying(automation.rootInActiveWindow, "Shake to Report").takeIf { it.isNotEmpty() } }
+                assertEquals("found by its words, as text that takes no click or focus", listOf("${TextView::class.java.name} clickable=false focusable=false"), found)
+            }
+        } finally {
+            automation.serviceInfo = before
+        }
+    }
+
+    /** What each node that says [words] is, at [from] or below it, of those a person can see. */
+    private fun nodesSaying(from: AccessibilityNodeInfo?, words: String): List<String> {
+        if (from == null) return emptyList()
+        val here = if (from.isVisibleToUser && (words.contentEquals(from.text) || words.contentEquals(from.contentDescription))) {
+            listOf("${from.className} clickable=${from.isClickable} focusable=${from.isFocusable}")
+        } else {
+            emptyList()
+        }
+        return here + (0 until from.childCount).flatMap { nodesSaying(from.getChild(it), words) }
+    }
+
+    private fun <T : Any> waitFor(timeoutMs: Long = 5_000, what: () -> T?): T {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (true) {
+            what()?.let { return it }
+            check(SystemClock.uptimeMillis() < deadline) { "not within ${timeoutMs / 1000} s" }
+            SystemClock.sleep(100)
+        }
+    }
+
     @Test
     fun theKeyboardsTabPassesTheHintBy() {
         CatchDev.shakeHint.visibleMs = 120_000

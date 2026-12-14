@@ -23,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -436,6 +437,39 @@ class ShakeHintTest {
         pass(1_000)
         assertTrue(countedAsShown())
     }
+
+    /** A screen that waited for the focus beside the one in front is let go once it is gone. */
+    class WaitingActivity : HostActivity()
+
+    @Test
+    fun aScreenThatWaitedForTheFocusIsReleasedWhenItIsDestroyed() {
+        phone.startSdk()
+        val waiting = Robolectric.buildActivity(WaitingActivity::class.java).setup() // resumed, no focus
+        pass(3_000)
+        assertNull(hint())
+        assertNotNull("it waits for the focus", awaitingFocus())
+        val beside = Robolectric.buildActivity(CafeActivity::class.java).setup().windowFocusChanged(true)
+        pass(1_500)
+
+        waiting.pause().stop().destroy()
+
+        assertNull("waiting no more for a screen that is gone", awaitingFocus())
+        beside.pause()
+    }
+
+    /** Whatever the SDK keeps while a screen waits for the focus holds that screen only weakly. */
+    @Test
+    fun theScreenWaitingForTheFocusIsHeldOnlyWeakly() {
+        phone.startSdk()
+        Robolectric.buildActivity(WaitingActivity::class.java).setup() // resumed, no focus
+        pass(3_000)
+        val listener = checkNotNull(awaitingFocus()).second!!
+        val held = listener.javaClass.declaredFields.map { it.apply { isAccessible = true }.get(listener) }
+        assertTrue("the listener holds no activity: $held", held.none { it is Activity })
+    }
+
+    private fun awaitingFocus(): Pair<*, *>? =
+        ShakeHint::class.java.getDeclaredField("awaitingFocus").apply { isAccessible = true }.get(CatchDev.shakeHint) as Pair<*, *>?
 
     /** A tap where it is is the app's: it counts nothing, and the hint stays its time. */
     @Test
@@ -1814,15 +1848,37 @@ class ShakeHintTest {
 
     // MARK: - How it looks
 
+    /**
+     * A screen reader is told "Shake to Report" once, as the hint slides in, and finds nothing to
+     * focus or double-tap: a double tap on a node that takes no click is a tap at its middle, which
+     * would reach the app's view under the hint (a bottom bar's tab).
+     */
     @Test
-    fun itIsOneNodeOfTextThatSaysShakeToReport() {
+    fun itSaysShakeToReportOnceAndIsNothingToFocusOrDoubleTap() {
+        val accessibility = shadowOf(context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager)
+        accessibility.setEnabled(true)
+        try {
+            val hint = firstLaunchShowsTheHint()
+            assertFalse("not in what a screen reader explores", hint.isImportantForAccessibility)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hint.importantForAccessibility)
+            for (child in 0 until hint.childCount) assertFalse(hint.getChildAt(child).isImportantForAccessibility)
+            val said = accessibility.sentAccessibilityEvents
+                .filter { it.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT }
+                .map { it.text.joinToString() }
+            assertEquals("announced once", listOf("Shake to Report"), said)
+        } finally {
+            accessibility.setEnabled(false)
+        }
+    }
+
+    @Test
+    fun itIsTextThatSaysShakeToReport() {
         val hint = firstLaunchShowsTheHint()
         val density = hint.resources.displayMetrics.density
 
         assertEquals(R.id.catchdev_shake_hint, hint.id)
         assertEquals("Shake to Report", hint.contentDescription)
-        assertEquals("read as text, not as a button", TextView::class.java.name, hint.accessibilityClassName)
-        assertTrue("in the accessibility tree", hint.isImportantForAccessibility)
+        assertEquals("text, not a button, to a tool that lists every view", TextView::class.java.name, hint.accessibilityClassName)
         assertFalse("not clickable", hint.isClickable || hint.isLongClickable)
         assertFalse("not focusable", hint.isFocusable || hint.isFocusableInTouchMode)
         assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, hint.descendantFocusability)
@@ -1831,7 +1887,7 @@ class ShakeHintTest {
         val text = hint.getChildAt(1) as TextView
         assertEquals("Shake to Report", text.text)
         assertEquals(13f * hint.resources.displayMetrics.scaledDensity, text.textSize, 0.01f)
-        // The words and the picture are not read out a second time.
+        // The words and the picture are not explored apart either.
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, text.importantForAccessibility)
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hint.getChildAt(0).importantForAccessibility)
         assertTrue(hint.getChildAt(0) is ImageView)

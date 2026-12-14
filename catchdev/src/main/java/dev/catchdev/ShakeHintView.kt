@@ -32,8 +32,10 @@ import kotlin.math.roundToInt
  *
  * It is a notice, not a control. It takes no touch: every one goes through to the app's view under
  * it, a bottom bar's last tab, say ([dispatchTouchEvent]). It is never focused, so a keyboard's Tab
- * and a D-pad pass it by. A screen reader reads it as text. It needs no permission: it is a child
- * of the activity's own root view.
+ * and a D-pad pass it by. A screen reader says its words once, as it slides in
+ * ([announceForAccessibility]), and finds nothing to focus or to double-tap: a double tap on a
+ * node that takes no click is a tap at its middle, which would reach the app's view under it. It
+ * needs no permission: it is a child of the activity's own root view.
  *
  * The capsule is [CAPSULE_HEIGHT_DP] high, drawn in the middle of a view [VIEW_HEIGHT_DP] high.
  * The text can be replaced by the app: it is the string resource `catchdev_shake_hint`, which an
@@ -71,7 +73,8 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         isFocusable = false
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
         contentDescription = label
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES // one node of text, its words
+        // Announced, not explored: see the class's comment. The words stay its content description.
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
 
         icon.setImageResource(R.drawable.catchdev_ic_shake)
         icon.imageTintList = ColorStateList.valueOf(contentColor)
@@ -91,7 +94,7 @@ internal class ShakeHintView(context: Context, config: ShakeHintConfig, dark: Bo
         addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
     }
 
-    /** Read as text, never as a button: it does nothing when pressed. */
+    /** Text, never a button, wherever a tool that lists every view finds it: it does nothing when pressed. */
     override fun getAccessibilityClassName(): CharSequence = TextView::class.java.name
 
     /** No touch is the hint's: false, so its parent hands each one to the view under it. */

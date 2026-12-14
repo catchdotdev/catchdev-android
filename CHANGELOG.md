@@ -10,13 +10,13 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
 
 - **The "Shake to Report" hint takes no taps and no focus.** It is a notice: a tap where it shows
   goes to your app's view under it (a bottom bar's last tab, say), and it no longer opens the
-  reporter. A keyboard's Tab and a D-pad pass it by, and a screen reader reads it as text, not as a
-  button.
+  reporter. A keyboard's Tab and a D-pad pass it by. A screen reader says its words once as it
+  appears, and has nothing to focus or double-tap there.
 
 ### Fixed
 
 - **A hint shown behind a dialog.** A dialog shown as a screen resumes (a consent, a rating) hid a
-  hint that then counted as shown for seven days. The hint now waits until the screen's window has
+  hint that then counted as shown for the interval (seven days by default). The hint now waits until the screen's window has
   the focus again.
 - **A long hint text was cut off.** It now ends in an ellipsis. The text is the string resource
   `catchdev_shake_hint`, which your app can override.

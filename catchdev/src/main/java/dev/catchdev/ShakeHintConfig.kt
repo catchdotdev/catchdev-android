@@ -137,7 +137,32 @@ internal class ShakeHintStore(private val file: File) {
         fun configFor(destination: Destination): ShakeHintConfig? = config.takeIf { this.destination == destination }
     }
 
-    fun read(): Saved = synchronized(LOCK) { toSaved(readJson()) }
+    fun read(): Saved = synchronized(LOCK) {
+        if (!swept) {
+            swept = true
+            sweep()
+        }
+        toSaved(readJson())
+    }
+
+    /**
+     * Delete what writes left beside the file and never moved into place: 0.2.5 wrote
+     * `shake-hint.json.tmp`, later versions `shake-hint.json.<n>.tmp`, and a process killed in
+     * the middle of a write leaves one. Only those older than [STALE_MS]: a younger one may be
+     * another process's write, under way.
+     */
+    private fun sweep() {
+        try {
+            val directory = file.parentFile ?: return
+            val before = System.currentTimeMillis() - STALE_MS
+            val left = directory.listFiles { candidate ->
+                candidate.name.startsWith(file.name + ".") && candidate.name.endsWith(".tmp")
+            }.orEmpty()
+            for (stale in left) if (stale.isFile && stale.lastModified() < before) stale.delete()
+        } catch (error: Throwable) {
+            CatchDev.log("the shake hint's old files could not be tidied (${error.javaClass.simpleName})")
+        }
+    }
 
     /** False when the file could not be written. */
     fun saveConfig(destination: Destination, config: ShakeHintConfig, at: Long): Boolean =
@@ -209,6 +234,15 @@ internal class ShakeHintStore(private val file: File) {
     companion object {
         /** One lock for every instance: they are all of the same file. */
         private val LOCK = Any()
+
+        /** Whether this process has tidied the files beside the hint's ([sweep]). Under [LOCK]. */
+        private var swept = false
+
+        /** A write takes milliseconds. One left this long ago was never finished. */
+        private const val STALE_MS = 60_000L
+
+        /** Test hook: as in a new process, which tidies at its first read. */
+        fun forgetSweepForTesting() = synchronized(LOCK) { swept = false }
 
         /** A config and a time are a few hundred bytes. A file larger than this is not ours to parse. */
         private const val MAX_BYTES = 64 * 1024L
