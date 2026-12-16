@@ -71,6 +71,9 @@ internal class ShakeHintView(context: Context, dark: Boolean) : View(context) {
         private set
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Made once: a gradient is the same in every frame, in the phone's own coordinates.
+    private val rimShader = LinearGradient(0.5f, 1f, 23.5f, 47f, intArrayOf(0xFFFAFAFA.toInt(), 0xFFA1A1AA.toInt(), 0xFFE4E4E7.toInt()), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+    private val screenShader = LinearGradient(2.6f, 3.1f, 21.4f, 44.9f, 0xFFA855F7.toInt(), 0xFFEC4899.toInt(), Shader.TileMode.CLAMP)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 12f
         letterSpacing = -0.01f // -0.12 at 12
@@ -171,16 +174,20 @@ internal class ShakeHintView(context: Context, dark: Boolean) : View(context) {
         paint.reset()
         paint.isAntiAlias = true
         box.set(0.5f, 1f, 23.5f, 47f)
-        paint.shader = LinearGradient(0.5f, 1f, 23.5f, 47f, intArrayOf(0xFFFAFAFA.toInt(), 0xFFA1A1AA.toInt(), 0xFFE4E4E7.toInt()), floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
+        // The shadow first, from a black rim: a shadow layer on a paint with a shader takes the
+        // shader's colours, and the phone cast a grey glow.
+        paint.color = Color.BLACK
         paint.setShadowLayer(blur(1.5f), 0f, 1.5f, Color.argb(92, 0, 0, 0))
         canvas.drawRoundRect(box, 7f, 7f, paint)
         paint.clearShadowLayer()
+        paint.shader = rimShader
+        canvas.drawRoundRect(box, 7f, 7f, paint)
         paint.shader = null
         rounded(canvas, 1.4f, 1.9f, 21.2f, 44.2f, 6.1f, DARK)
 
         // Screen.
         val screen = RectF(2.6f, 3.1f, 21.4f, 44.9f)
-        paint.shader = LinearGradient(2.6f, 3.1f, 21.4f, 44.9f, 0xFFA855F7.toInt(), 0xFFEC4899.toInt(), Shader.TileMode.CLAMP)
+        paint.shader = screenShader
         canvas.drawRoundRect(screen, 4.9f, 4.9f, paint)
         paint.shader = null
 
@@ -190,14 +197,14 @@ internal class ShakeHintView(context: Context, dark: Boolean) : View(context) {
         canvas.clipPath(path)
         // Three lines standing in for the app.
         val line = Color.argb(87, 255, 255, 255)
-        rounded(canvas, 5.8f, 8.4f, 8f, 1.8f, 0.9f, line)
-        rounded(canvas, 5.8f, 12.4f, 12.4f, 1.8f, 0.9f, line)
-        rounded(canvas, 5.8f, 16.4f, 10f, 1.8f, 0.9f, line)
+        rounded(canvas, 5.8f, 8.4f, 8f, 1.8f, 0f, line)
+        rounded(canvas, 5.8f, 12.4f, 12.4f, 1.8f, 0f, line)
+        rounded(canvas, 5.8f, 16.4f, 10f, 1.8f, 0f, line)
         // The report sheet, as one, below its place by the pose's offset.
         canvas.translate(0f, pose.sheetOffset.toFloat())
         rounded(canvas, 3.8f, 24.4f, 16.4f, 19.3f, 3.8f, Color.WHITE)
-        rounded(canvas, 6.2f, 27.6f, 7f, 1.8f, 0.9f, 0xFF3F3F46.toInt())
-        rounded(canvas, 6.2f, 31.4f, 11.6f, 1.6f, 0.8f, 0xFFD4D4D8.toInt())
+        rounded(canvas, 6.2f, 27.6f, 7f, 1.8f, 0f, 0xFF3F3F46.toInt())
+        rounded(canvas, 6.2f, 31.4f, 11.6f, 1.6f, 0f, 0xFFD4D4D8.toInt())
         rounded(canvas, 6.2f, 37f, 11.6f, 4.2f, 2.1f, DARK)
         canvas.restore()
         canvas.restore()
@@ -232,8 +239,11 @@ internal class ShakeHintView(context: Context, dark: Boolean) : View(context) {
         canvas.drawRoundRect(box, r, r, paint)
     }
 
-    /** The radius Android blurs a shadow by for a CSS blur of [css]: about four fifths of it. */
-    private fun blur(css: Float): Float = max(0.1f, css * 0.8f)
+    /**
+     * The radius Android blurs a shadow by for a CSS blur of [css]. CSS blurs by a standard
+     * deviation of half its value; Android by 0.57735 × its radius + 0.5 (Skia's conversion).
+     */
+    private fun blur(css: Float): Float = max(0.1f, (css / 2f - 0.5f) / 0.57735f)
 
     private fun withAlpha(color: Int, alpha: Float): Int = Color.argb((alpha * 255).roundToInt(), Color.red(color), Color.green(color), Color.blue(color))
 

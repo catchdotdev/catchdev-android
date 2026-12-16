@@ -149,8 +149,9 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   `catchdev_shake_hint_report` ("Report"), and a screen reader says `catchdev_shake_hint` ("Shake
   to report"). To change them, or to translate them, give strings of the same names in your app's
   resources, such as `<string name="catchdev_shake_hint_report">Help</string>` in
-  `res/values/strings.xml` and in each `values-<language>` folder you have. Each drawn word has
-  about 50 dp: keep each to one short word.
+  `res/values/strings.xml` and in each `values-<language>` folder you have. An app that translated
+  `catchdev_shake_hint` before 0.2.7 adds the two new strings too, or the pill is drawn in English. Each drawn word has
+  45 dp, and a longer one is drawn narrower to fit: keep each to one short word.
 - **What it fetches.** The SDK reads those settings with one small request
   (`GET <endpoint>/api/v1/feedback/config`) when your app comes to the foreground, and keeps the
   answer on the device. Once it has an answer it asks again a day later at the earliest. After a

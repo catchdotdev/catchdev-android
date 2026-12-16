@@ -315,17 +315,19 @@ object CatchDev {
         }
 
     /**
-     * Whether the SDK shows the "Shake to Report" hint: a small tile that slides into the
-     * bottom corner of the screen about a second after a screen of the app resumes, when it is
-     * due, and stays about four seconds. Defaults to `true`.
+     * Whether the SDK shows the "Shake to Report" hint: a small pill, a phone beside the words
+     * "Shake" and "Report", that slides into the bottom corner of the screen about a second after
+     * a screen of the app resumes, when it is due, and is gone 4.7 seconds later. Defaults to `true`.
      *
      * It is a notice only: it takes no touches and no focus, so a tap where it is reaches the
      * app's view under it. It waits while the screen's window lacks the focus (a dialog is over
-     * it). Its text is the string resource `catchdev_shake_hint`, which the app can override.
+     * it). Its words are the string resources `catchdev_shake_hint_shake` and
+     * `catchdev_shake_hint_report`, and a screen reader says `catchdev_shake_hint`; the app can
+     * override all three.
      *
      * The hint tells people the app can be shaken, so it shows only while
-     * [isShakeToReportEnabled] is on. How it looks, and a switch for it, are in the app's
-     * Settings in the catch.dev dashboard: the SDK fetches them once a day, and shows no hint
+     * [isShakeToReportEnabled] is on. A switch for it is in the app's Settings in the
+     * catch.dev dashboard: the SDK fetches them once a day, and shows no hint
      * before it has them. How often it shows is [shakeHintIntervalDays].
      *
      * Set it to `false` and nothing is shown, and nothing is fetched.
