@@ -176,9 +176,12 @@ internal class ShakeHintView(context: Context, dark: Boolean) : View(context) {
         box.set(0.5f, 1f, 23.5f, 47f)
         // The shadow first, from a black rim: a shadow layer on a paint with a shader takes the
         // shader's colours, and the phone cast a grey glow.
+        // Half a dp inside the rim, so no dark edge shows around it.
         paint.color = Color.BLACK
         paint.setShadowLayer(blur(1.5f), 0f, 1.5f, Color.argb(92, 0, 0, 0))
-        canvas.drawRoundRect(box, 7f, 7f, paint)
+        box.inset(0.5f, 0.5f)
+        canvas.drawRoundRect(box, 6.5f, 6.5f, paint)
+        box.inset(-0.5f, -0.5f)
         paint.clearShadowLayer()
         paint.shader = rimShader
         canvas.drawRoundRect(box, 7f, 7f, paint)
