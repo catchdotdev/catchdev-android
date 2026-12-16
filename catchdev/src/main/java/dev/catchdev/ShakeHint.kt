@@ -490,12 +490,13 @@ internal class ShakeHint(
         if (synchronized(lock) { attempts } >= MAX_ATTEMPTS) return
         var hint: ShakeHintView? = null
         try {
-            hint = ShakeHintView(activity, config, ReporterColors.darkFor(activity, now.appearance))
-            if (!hint.attach(activity)) return
+            hint = ShakeHintView(activity, ReporterColors.darkFor(activity, now.appearance))
+            val stay = stayMs(activity)
+            if (!hint.attach(activity, stay)) return
             view = hint
             counted = false
             main.postDelayed(seen, ShakeHintView.SLIDE_MS + SEEN_MS)
-            main.postDelayed(hide, ShakeHintView.SLIDE_MS + stayMs(activity))
+            main.postDelayed(hide, ShakeHintView.SLIDE_MS + stay)
             CatchDev.log("shake hint: shown")
         } catch (error: Throwable) {
             if (view == null) {
@@ -649,7 +650,7 @@ internal class ShakeHint(
 
     companion object {
         const val SHOW_DELAY_MS = 1_000L
-        const val VISIBLE_MS = 4_000L
+        const val VISIBLE_MS = 3_260L
 
         /** How long a hint has to be in place before it counts as shown. */
         const val SEEN_MS = 1_000L

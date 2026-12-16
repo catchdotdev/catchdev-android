@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.Rect
@@ -140,20 +141,21 @@ class ShakeHintOnDeviceTest {
                 val margin = 16 * activity.resources.displayMetrics.density
                 val rightToLeft = decor.layoutDirection == View.LAYOUT_DIRECTION_RTL
                 assertTrue("it is on the screen: $at", at.width() > 0 && at.height() > 0)
-                assertTrue("above the navigation bar: $at in ${decor.height} with $clear", at.bottom <= decor.height - clear.bottom)
                 assertTrue("below the status bar", at.top >= clear.top)
-                assertTrue("inside the side edges", at.left >= clear.left && at.right <= decor.width - clear.right)
-                if (rightToLeft) {
-                    assertEquals("16 dp from the end edge", clear.left + margin, at.left.toFloat(), 2f)
-                } else {
-                    assertEquals("16 dp from the end edge", decor.width - clear.right - margin, at.right.toFloat(), 2f)
-                }
                 assertTrue("in the bottom half", at.top > decor.height / 2)
                 val density = activity.resources.displayMetrics.density
-                assertEquals("72 dp wide, grown with the font size: ${(hint as ShakeHintView).growth}", 72 * hint.growth * density, at.width().toFloat(), 1f)
-                assertTrue("a square tile at least: ${at.width()} × ${at.height()}", at.height() >= at.width() - 1)
+                // The view reaches 24 dp past the pill on every side, for the phone and the shadows.
+                val reach = 24 * density
+                assertEquals("a pill 92 dp wide, at every font size", (92 + 48) * density, at.width().toFloat(), 1f)
+                assertEquals("and 36 dp high", (36 + 48) * density, at.height().toFloat(), 1f)
+                if (rightToLeft) {
+                    assertEquals("the pill 16 dp from the end edge", clear.left + margin, at.left + reach, 2f)
+                } else {
+                    assertEquals("the pill 16 dp from the end edge", decor.width - clear.right - margin, at.right - reach, 2f)
+                }
+                assertTrue("the pill above the navigation bar", at.bottom - reach <= decor.height - clear.bottom - 12 * density + 1)
                 assertFalse("it did not take the focus", hint.isFocused)
-                assertEquals("Shake to Report", hint.contentDescription)
+                assertEquals("Shake to report", hint.contentDescription)
             }
 
             // The screen around it still takes touches.
@@ -418,39 +420,30 @@ class ShakeHintOnDeviceTest {
         }
     }
 
-    /** A keyboard's Tab and a D-pad go from tab to tab, and never to the hint. */
     /**
-     * A square tile: the phone above its words, which a device sets as "Shake to" over "Report",
-     * centred, with nothing cut off, at the font size the device has.
+     * The pill as a device draws it: its colour at its end, and its words, whose two lines fit in
+     * it at the device's font size (the pill does not grow with it).
      */
     @Test
-    fun itIsASquareTileWithThePhoneAboveShakeToOverReport() {
+    fun itIsAPillWithItsWordsInside() {
         ActivityScenario.launch(HintHostActivity::class.java).use { scenario ->
             val hint = awaitHint(scenario) as ShakeHintView
             awaitSlidIn(scenario, hint)
             scenario.onActivity {
-                val icon = hint.getChildAt(0)
-                val text = hint.getChildAt(1) as TextView
-                val lines = (0 until text.layout.lineCount).map { line ->
-                    text.text.subSequence(text.layout.getLineStart(line), text.layout.getLineEnd(line)).toString().trim()
-                }
-                assertEquals("its words, at a font scale of ${it.resources.configuration.fontScale}", listOf("Shake to", "Report"), lines)
-                assertEquals("nothing cut off", 0, (0 until text.layout.lineCount).sumOf { line -> text.layout.getEllipsisCount(line) })
-                assertTrue("roughly square: ${hint.width} × ${hint.height}", abs(hint.width - hint.height) <= hint.width / 8)
-                assertTrue("the phone above the words", icon.bottom <= text.top)
-                assertEquals("the phone in the middle", hint.width / 2f, (icon.left + icon.right) / 2f, 1.5f)
-                for (line in lines.indices) {
-                    val middle = (text.layout.getLineLeft(line) + text.layout.getLineRight(line)) / 2
-                    assertEquals("line ${line + 1} in the middle", text.width / 2f, middle, 1.5f)
-                }
+                assertEquals(listOf("Shake", "Report"), hint.words)
+                assertTrue("the words fit: ${hint.wordsWidthDp} dp", hint.wordsWidthDp <= ShakeHintView.WORDS_ROOM_DP + 0.01f)
+                val picture = Bitmap.createBitmap(hint.width, hint.height, Bitmap.Config.ARGB_8888)
+                hint.draw(Canvas(picture))
+                val dp = it.resources.displayMetrics.density
+                val end = picture.getPixel(((24 + 86) * dp).toInt(), ((24 + 18) * dp).toInt())
+                assertEquals("the pill's colour at its end", hint.pillColor, end)
             }
         }
     }
 
     /**
-     * The README's example of an app's own words fits the tile at the device's font size: two short
-     * lines, nothing cut off. (`ShakeHintTest` keeps the README and [ReadmeWordsHostActivity.WORDS]
-     * the same.)
+     * The README's example of an app's own words is drawn inside the pill at the device's font
+     * size. (`ShakeHintTest` keeps the README and [ReadmeWordsHostActivity.WORDS] the same.)
      */
     @Test
     fun theReadmesExampleOfOwnWordsFitsTheTile() {
@@ -458,14 +451,8 @@ class ShakeHintOnDeviceTest {
             val hint = awaitHint(scenario) as ShakeHintView
             awaitSlidIn(scenario, hint)
             scenario.onActivity {
-                val text = hint.getChildAt(1) as TextView
-                assertEquals(ReadmeWordsHostActivity.WORDS, text.text.toString())
-                val lines = (0 until text.layout.lineCount).map { line ->
-                    text.text.subSequence(text.layout.getLineStart(line), text.layout.getLineEnd(line)).toString().trim()
-                }
-                val cut = (0 until text.layout.lineCount).sumOf { line -> text.layout.getEllipsisCount(line) }
-                assertEquals("nothing cut off of $lines at a font scale of ${it.resources.configuration.fontScale}", 0, cut)
-                assertTrue("two lines at most: $lines", lines.size <= 2)
+                assertEquals(ReadmeWordsHostActivity.WORDS, hint.words[1])
+                assertTrue("inside the pill: ${hint.wordsWidthDp} dp", hint.wordsWidthDp <= ShakeHintView.WORDS_ROOM_DP + 0.01f)
             }
         }
     }
@@ -492,12 +479,12 @@ class ShakeHintOnDeviceTest {
                 waitFor({ "the bottom bar's tabs in the tree (seen: ${wordsIn(automation.rootInActiveWindow)})" }) {
                     nodesSaying(automation.rootInActiveWindow, "Favourites").takeIf { it.isNotEmpty() }
                 }
-                assertEquals("what a screen reader explores", emptyList<String>(), nodesSaying(automation.rootInActiveWindow, "Shake to Report"))
+                assertEquals("what a screen reader explores", emptyList<String>(), nodesSaying(automation.rootInActiveWindow, "Shake to report"))
 
                 automation.serviceInfo = automation.serviceInfo.apply {
                     flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
                 }
-                val found = waitFor({ "the hint, asked for with every view" }) { nodesSaying(automation.rootInActiveWindow, "Shake to Report").takeIf { it.isNotEmpty() } }
+                val found = waitFor({ "the hint, asked for with every view" }) { nodesSaying(automation.rootInActiveWindow, "Shake to report").takeIf { it.isNotEmpty() } }
                 // The hint, then its words' own view: text, and neither takes a click or the focus.
                 assertEquals("found by its words, as text that takes no click or focus", List(2) { "${TextView::class.java.name} clickable=false focusable=false" }, found)
             }
@@ -521,9 +508,9 @@ class ShakeHintOnDeviceTest {
             ActivityScenario.launch(HintHostActivity::class.java).use { scenario ->
                 val hint = awaitHint(scenario)
                 awaitSlidIn(scenario, hint)
-                waitFor({ "an announcement of the words (heard: $told)" }) { told.takeIf { "Shake to Report" in it } }
+                waitFor({ "an announcement of the words (heard: $told)" }) { told.takeIf { "Shake to report" in it } }
                 SystemClock.sleep(500)
-                assertEquals("said once", 1, told.count { it == "Shake to Report" })
+                assertEquals("said once", 1, told.count { it == "Shake to report" })
             }
         } finally {
             automation.setOnAccessibilityEventListener(null)

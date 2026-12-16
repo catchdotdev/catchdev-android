@@ -13,6 +13,7 @@ import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Looper
 import android.os.SystemClock
@@ -51,6 +52,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.math.abs
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowSensor
@@ -371,7 +373,7 @@ class ShakeHintTest {
         settle()
         val hint = checkNotNull(hint()) { "no hint on the screen after the splash" }
         assertSame(phoneFront(), hint.context)
-        pass(1_300) // slid in, and there for a second
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS) // slid in, and there for a second
         CatchDev.shakeHint.awaitIdleForTesting()
         assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
     }
@@ -394,7 +396,7 @@ class ShakeHintTest {
         CatchDev.shakeHint.awaitIdleForTesting()
         assertNull(ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
 
-        pass(400)
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS) // slid in, and in place for a second
         CatchDev.shakeHint.awaitIdleForTesting()
         assertEquals(now, ShakeHintStore(ShakeHintStore.file(context)).read().lastShownAt)
     }
@@ -418,7 +420,7 @@ class ShakeHintTest {
         assertNull("a second after, not at once", hint())
         pass(200)
         assertNotNull("then the hint", hint())
-        pass(1_000)
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS)
         assertTrue(countedAsShown())
     }
 
@@ -437,7 +439,7 @@ class ShakeHintTest {
         screen.windowFocusChanged(true)
         pass(1_100)
         assertNotNull("back", hint())
-        pass(1_000)
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS)
         assertTrue(countedAsShown())
     }
 
@@ -666,17 +668,14 @@ class ShakeHintTest {
 
     // MARK: - A hint that can't be taken away tidily
 
-    /** Makes the hint's tidying up throw as it is taken away: the animation it stops has a listener that fails. */
+    /** Makes the hint's tidying up throw as it is taken away: the root view it stops listening to fails. */
     private fun failToTidyUp(hint: ShakeHintView) {
-        val wiggle = ShakeHintView::class.java.getDeclaredField("wiggle").apply { isAccessible = true }
-        wiggle.set(
+        val decor = ShakeHintView::class.java.getDeclaredField("decor").apply { isAccessible = true }
+        decor.set(
             hint,
-            ObjectAnimator.ofFloat(hint, View.ALPHA, 1f, 1f).apply {
-                duration = 1_000_000
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationCancel(animation: Animator) = throw IllegalStateException("cancel failed")
-                })
-                start()
+            object : FrameLayout(hint.context) {
+                override fun removeOnLayoutChangeListener(listener: OnLayoutChangeListener?) =
+                    throw IllegalStateException("letting go failed")
             },
         )
     }
@@ -735,7 +734,7 @@ class ShakeHintTest {
     fun aFailureAsTheHintIsCountedAsShownCostsOnlyTheHint() {
         val hint = firstLaunchShowsTheHint()
         theClockFails()
-        pass(1_300) // in place for a second: counted
+        pass(ShakeHintView.SLIDE_MS + ShakeHint.SEEN_MS) // in place for a second: counted
         assertNull("taken away", hint.parent)
         assertNull(hint())
     }
@@ -756,7 +755,7 @@ class ShakeHintTest {
                 }
                 override fun onChildViewRemoved(parent: View?, child: View?) {}
             })
-            pass(2_000) // it comes up, slides in, and its time is up: counting it fails
+            pass(3_000) // it comes up, slides in, and its time is up: counting it fails
             assertTrue("a hint came up", cameUp)
 
             assertNull(hint())
@@ -1465,8 +1464,8 @@ class ShakeHintTest {
 
         pass(20_000)
         assertNotNull("still there after twenty seconds", hint.parent)
-        pass(11_000)
-        assertNull("and gone after its thirty", hint.parent)
+        pass(12_000)
+        assertNull("and gone after its thirty, and its slide in and out", hint.parent)
     }
 
     @Test
@@ -1789,11 +1788,12 @@ class ShakeHintTest {
         val params = hint.layoutParams as FrameLayout.LayoutParams
         val density = hint.resources.displayMetrics.density
         assertEquals(Gravity.BOTTOM or Gravity.END, params.gravity)
-        assertEquals("72 dp wide", 72 * density, params.width.toFloat(), 1f)
-        assertTrue("16 dp from the side edges", params.leftMargin >= 16 * density && params.rightMargin >= 16 * density)
-        assertTrue("16 dp from the bottom", params.bottomMargin >= 16 * density)
+        // The view reaches 24 dp past the pill on every side.
+        assertEquals("the pill, 92 dp, and room around it", (92 + 48) * density, params.width.toFloat(), 1f)
+        assertTrue("the pill 16 dp from the side edges", params.leftMargin + 24 * density >= 16 * density - 1 && params.rightMargin + 24 * density >= 16 * density - 1)
+        assertTrue("and 12 dp from the bottom", params.bottomMargin + 24 * density >= 12 * density - 1)
         pass(1_000)
-        assertEquals("slid in to its place", 0f, hint.translationX)
+        assertEquals("slid in to its place", 0f, hint.translationX, 0.01f)
     }
 
     /** In a right-to-left language the end corner is the bottom left, and the tile slides in from the left. */
@@ -1809,13 +1809,13 @@ class ShakeHintTest {
         assertEquals(View.LAYOUT_DIRECTION_RTL, hint.layoutDirection)
         pass(1_000)
         val decor = hint.rootView
-        assertEquals(0f, hint.translationX)
+        assertEquals(0f, hint.translationX, 0.01f)
         assertTrue("in the left half: ${hint.left} of ${decor.width}", hint.right < decor.width / 2)
         val density = hint.resources.displayMetrics.density
-        assertEquals("16 dp from the left edge", 16 * density, hint.left.toFloat(), 1f)
+        assertEquals("the pill 16 dp from the left edge", 16 * density, hint.left + 24 * density, 1f)
         // It goes the way it came: out past the left edge.
         hint.slideOut {}
-        pass(1_000)
+        pass(5_000)
         assertTrue("out past the left edge: ${hint.translationX}", hint.translationX <= -(hint.right).toFloat())
     }
 
@@ -1831,21 +1831,23 @@ class ShakeHintTest {
         fun covered(left: Int, right: Int, bottom: Int) =
             WindowInsets.Builder().setInsets(WindowInsets.Type.systemBars(), Insets.of(left, 0, right, bottom)).build()
 
+        // The view reaches 24 dp past the pill on every side: its margins are the pill's less that.
+        val reach = 24 * dp
         hint.place(covered(left = 0, right = 0, bottom = 96)) // a navigation bar
-        assertEquals("16 dp above the bar", 96 + 16 * dp, params.bottomMargin.toFloat(), 1f)
-        assertEquals(16 * dp, params.rightMargin.toFloat(), 1f)
+        assertEquals("the pill 12 dp above the bar", 96 + 12 * dp - reach, params.bottomMargin.toFloat(), 1f)
+        assertEquals("and 16 dp from the end", 16 * dp - reach, params.rightMargin.toFloat(), 1f)
 
         hint.place(covered(left = 0, right = 0, bottom = 900)) // the keyboard comes up
-        assertEquals(900 + 16 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals(900 + 12 * dp - reach, params.bottomMargin.toFloat(), 1f)
 
         hint.place(covered(left = 40, right = 130, bottom = 0)) // on its side: a cutout left, the bar right
-        assertEquals(16 * dp, params.bottomMargin.toFloat(), 1f)
-        assertEquals(40 + 16 * dp, params.leftMargin.toFloat(), 1f)
-        assertEquals(130 + 16 * dp, params.rightMargin.toFloat(), 1f)
+        assertEquals(12 * dp - reach, params.bottomMargin.toFloat(), 1f)
+        assertEquals(40 + 16 * dp - reach, params.leftMargin.toFloat(), 1f)
+        assertEquals(130 + 16 * dp - reach, params.rightMargin.toFloat(), 1f)
 
         // As Android tells it: the window's views are handed what covers the window now.
         hint.context.let { it as CafesActivity }.window.decorView.dispatchApplyWindowInsets(covered(left = 0, right = 0, bottom = 300))
-        assertEquals("told by Android", 300 + 16 * dp, params.bottomMargin.toFloat(), 1f)
+        assertEquals("told by Android", 300 + 12 * dp - reach, params.bottomMargin.toFloat(), 1f)
     }
 
     /** What is typed goes on going where it went: the hint can be reached with a keyboard, and takes nothing by itself. */
@@ -1874,7 +1876,7 @@ class ShakeHintTest {
     // MARK: - How it looks
 
     /**
-     * A screen reader is told "Shake to Report" once, as the hint slides in, and finds nothing to
+     * A screen reader is told "Shake to report" once, as the hint slides in, and finds nothing to
      * focus or double-tap: a double tap on a node that takes no click is a tap at its middle, which
      * would reach the app's view under the hint (a bottom bar's tab).
      */
@@ -1886,11 +1888,10 @@ class ShakeHintTest {
             val hint = firstLaunchShowsTheHint()
             assertFalse("not in what a screen reader explores", hint.isImportantForAccessibility)
             assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hint.importantForAccessibility)
-            for (child in 0 until hint.childCount) assertFalse(hint.getChildAt(child).isImportantForAccessibility)
             val said = accessibility.sentAccessibilityEvents
                 .filter { it.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT }
                 .map { it.text.joinToString() }
-            assertEquals("announced once", listOf("Shake to Report"), said)
+            assertEquals("announced once", listOf("Shake to report"), said)
         } finally {
             accessibility.setEnabled(false)
         }
@@ -1902,98 +1903,91 @@ class ShakeHintTest {
         val density = hint.resources.displayMetrics.density
 
         assertEquals(R.id.catchdev_shake_hint, hint.id)
-        assertEquals("Shake to Report", hint.contentDescription)
+        assertEquals("Shake to report", hint.contentDescription)
         assertEquals("text, not a button, to a tool that lists every view", TextView::class.java.name, hint.accessibilityClassName)
         assertFalse("not clickable", hint.isClickable || hint.isLongClickable)
         assertFalse("not focusable", hint.isFocusable || hint.isFocusableInTouchMode)
-        assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, hint.descendantFocusability)
-
-        val text = hint.getChildAt(1) as TextView
-        assertEquals("Shake to Report", text.text)
-        assertEquals(13f * hint.resources.displayMetrics.scaledDensity, text.textSize, 0.01f)
-        // The words and the picture are not explored apart either.
-        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, text.importantForAccessibility)
-        assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, hint.getChildAt(0).importantForAccessibility)
-        assertTrue(hint.getChildAt(0) is ImageView)
-
-        // The tile is the view: its background fills it, with no band around it.
-        assertTrue(hint.background is GradientDrawable)
-        laidOut(hint)
-        hint.draw(Canvas(Bitmap.createBitmap(hint.width, hint.height, Bitmap.Config.ARGB_8888)))
-        assertEquals(Rect(0, 0, hint.width, hint.height), hint.background.bounds)
-        assertEquals(72 * density, hint.width.toFloat(), 1f)
-    }
-
-    /** A square tile: the phone above the words, both in its middle, the words on two lines. */
-    @Test
-    fun itIsASquareTileWithThePhoneAboveItsWordsOnTwoLines() {
-        val hint = firstLaunchShowsTheHint()
-        laidOut(hint)
-        val (icon, text) = hint.getChildAt(0) as ImageView to hint.getChildAt(1) as TextView
-        assertEquals(LinearLayout.VERTICAL, hint.orientation)
-        assertTrue("roughly square: ${hint.width} × ${hint.height}", abs(hint.width - hint.height) <= hint.width / 8)
-        assertTrue("the phone above the words", icon.bottom <= text.top)
-        assertEquals("the phone in the middle", hint.width / 2f, (icon.left + icon.right) / 2f, 1f)
-        assertEquals(2, text.maxLines)
-        assertEquals(Gravity.CENTER_HORIZONTAL, text.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
-        // Where the words break is measured on a device: ShakeHintOnDeviceTest.
     }
 
     /**
-     * A large font size grows the whole tile, the words, the phone and the tile together, so the
-     * words keep their two lines: up to a quarter larger, however large the font, as on iOS.
+     * A pill of 92 by 36 dp, whatever the font size. The view is 24 dp larger on every side: room
+     * for the phone that sticks out of the pill and for the shadows.
      */
     @Test
-    @Config(fontScale = 1.15f)
-    fun aLargerFontGrowsTheTileWithItsWords() {
-        val hint = firstLaunchShowsTheHint()
-        laidOut(hint)
-        val density = hint.resources.displayMetrics.density
-        assertEquals(1.15f, hint.growth, 0.01f)
-        assertEquals("72 dp × 1.15", 72 * 1.15f * density, hint.width.toFloat(), 1f)
-        assertEquals("13 sp × 1.15", 13 * 1.15f * density, (hint.getChildAt(1) as TextView).textSize, 0.5f)
-        assertEquals("20 dp × 1.15", 20 * 1.15f * density, hint.getChildAt(0).width.toFloat(), 1f)
-        assertTrue("as high as it needs: ${hint.height}", hint.height >= hint.width)
-    }
-
-    @Test
     @Config(fontScale = 2f)
-    fun theLargestFontGrowsItAQuarterAndNoMore() {
+    fun itIsAPillOfTheDesignsSizeAtEveryFontSize() {
         val hint = firstLaunchShowsTheHint()
-        laidOut(hint)
         val density = hint.resources.displayMetrics.density
-        assertEquals(1.25f, hint.growth, 0.01f)
-        assertEquals("72 dp × 1.25", 90 * density, hint.width.toFloat(), 1f)
-        assertEquals("13 sp × 1.25", 16.25f * density, (hint.getChildAt(1) as TextView).textSize, 0.5f)
-        assertEquals("20 dp × 1.25", 25 * density, hint.getChildAt(0).width.toFloat(), 1f)
+        assertEquals(92 * density, hint.pillWidthPx.toFloat(), 1f)
+        assertEquals(36 * density, hint.pillHeightPx.toFloat(), 1f)
+        assertEquals((92 + 48) * density, hint.width.toFloat(), 1f)
+        assertEquals((36 + 48) * density, hint.height.toFloat(), 1f)
     }
 
-    /** As the window's root view lays it out: at its own width, as high as it needs. */
-    private fun laidOut(hint: ShakeHintView) {
-        hint.measure(
-            View.MeasureSpec.makeMeasureSpec(hint.tileWidthPx, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-        )
-        hint.layout(0, 0, hint.measuredWidth, hint.measuredHeight)
+    /**
+     * What is drawn, at rest: the pill's colour at its end, the phone's screen (its purple and
+     * pink) at its start and above it, unclipped, and the words.
+     */
+    @Test
+    @Config(qualifiers = "notnight")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun itDrawsThePillThePhoneAndTheWords() {
+        val hint = firstLaunchShowsTheHint()
+        hint.apply(ShakeHintMotion.REST)
+        val picture = Bitmap.createBitmap(hint.width, hint.height, Bitmap.Config.ARGB_8888)
+        hint.draw(Canvas(picture))
+        val dp = hint.resources.displayMetrics.density
+        fun at(x: Float, y: Float) = picture.getPixel(((24 + x) * dp).toInt(), ((24 + y) * dp).toInt())
+        assertEquals("the pill's colour", 0xFF09090B.toInt(), at(82f, 18f))
+        fun screen(fromX: Float, toX: Float, fromY: Float, toY: Float): Int {
+            var count = 0
+            var y = fromY
+            while (y < toY) {
+                var x = fromX
+                while (x < toX) {
+                    val p = at(x, y)
+                    if (Color.alpha(p) > 200 && Color.red(p) > Color.green(p) + 60 && Color.blue(p) > Color.green(p) + 60) count++
+                    x += 0.5f
+                }
+                y += 0.5f
+            }
+            return count
+        }
+        assertTrue("the phone is on the pill", screen(0f, 39f, 0f, 36f) > 100)
+        assertTrue("it reaches above the pill", screen(0f, 39f, -8f, 0f) > 4)
+        assertEquals("and not into the words", 0, screen(40f, 90f, 0f, 36f))
+        var lit = 0
+        var y = 4f
+        while (y < 18f) {
+            var x = 39f
+            while (x < 80f) {
+                val p = at(x, y)
+                if (Color.red(p) > 220 && Color.green(p) > 220) lit++
+                x += 0.5f
+            }
+            y += 0.5f
+        }
+        assertTrue("\"Shake\" is drawn: $lit", lit > 20)
     }
 
     @Test
     @Config(qualifiers = "notnight")
     fun onALightScreenItIsDarkWithLightWords() {
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFF18181B.toInt(), hint.tileColor)
-        assertEquals(0xFFFAFAFA.toInt(), hint.contentColor)
-        assertEquals("a radius of 14 dp", 14 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
-        assertEquals(hint.contentColor, (hint.getChildAt(1) as TextView).currentTextColor)
-        assertEquals("the picture has the words' colour", hint.contentColor, (hint.getChildAt(0) as ImageView).imageTintList!!.defaultColor)
+        assertEquals(0xFF09090B.toInt(), hint.pillColor)
+        assertEquals(0xFFFAFAFA.toInt(), hint.wordsColor)
+        assertEquals(0xFFA1A1AA.toInt(), hint.dimWordsColor)
+        assertEquals("Report, dim", 0xFFA1A1AA.toInt(), hint.reportColor(0.0))
+        assertEquals("Report, bright", 0xFFFAFAFA.toInt(), hint.reportColor(1.0))
     }
 
     @Test
     @Config(qualifiers = "night")
     fun onADarkScreenItIsLightWithDarkWords() {
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFFFAFAFA.toInt(), hint.tileColor)
-        assertEquals(0xFF18181B.toInt(), hint.contentColor)
+        assertEquals(0xFFFAFAFA.toInt(), hint.pillColor)
+        assertEquals(0xFF09090B.toInt(), hint.wordsColor)
+        assertEquals(0xFF6B6B74.toInt(), hint.dimWordsColor)
     }
 
     @Test
@@ -2001,48 +1995,52 @@ class ShakeHintTest {
     fun anAppThatSaysItIsDarkGetsTheDarkScreensHint() {
         CatchDev.reporterAppearance = ReporterAppearance.DARK
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFFFAFAFA.toInt(), hint.tileColor)
+        assertEquals(0xFFFAFAFA.toInt(), hint.pillColor)
     }
 
+    /** The look the dashboard used to set is still sent to older SDKs. This one draws the design. */
     @Test
     @Config(qualifiers = "night")
-    fun theDashboardsColoursAndRadiusAreUsed() {
+    fun theDashboardsOldColoursAndRadiusAreNotUsed() {
         answer = { config(""""enabled":true,"cornerRadius":6,"backgroundColor":"#1D4ED8","textColor":"#FEF3C7"""") }
         val hint = firstLaunchShowsTheHint()
-        assertEquals(0xFF1D4ED8.toInt(), hint.tileColor)
-        assertEquals(0xFFFEF3C7.toInt(), hint.contentColor)
-        assertEquals(6 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
-        assertEquals(hint.contentColor, (hint.getChildAt(1) as TextView).currentTextColor)
-        assertEquals(hint.contentColor, (hint.getChildAt(0) as ImageView).imageTintList!!.defaultColor)
-        val tile = hint.background as GradientDrawable
-        assertEquals(hint.tileColor, tile.color!!.defaultColor)
-        assertEquals(hint.cornerRadiusPx, tile.cornerRadius)
+        assertEquals(0xFFFAFAFA.toInt(), hint.pillColor)
+        assertEquals(0xFF09090B.toInt(), hint.wordsColor)
     }
 
+    /** It slides in from past the end edge, shakes, shows the report sheet, and leaves by itself. */
     @Test
-    @Config(qualifiers = "notnight")
-    fun oneColourAloneFromTheBackendIsTheHintsOwnTwo() {
-        answer = { config(""""enabled":true,"backgroundColor":"teal","textColor":"#FEF3C7"""") }
-        val hint = firstLaunchShowsTheHint()
-        assertEquals("a colour that is no colour is the hint's own", 0xFF18181B.toInt(), hint.tileColor)
-        assertEquals("and so is the one beside it: they are a pair", 0xFFFAFAFA.toInt(), hint.contentColor)
+    fun itSlidesInShowsTheSheetAndLeaves() {
+        ShakeHintView.reducesMotionForTesting = false
+        try {
+            val hint = firstLaunchShowsTheHint() // a tenth of a second in
+            assertTrue("coming from past the end edge: ${hint.pose.offset}", hint.pose.offset > 60 && hint.translationX > 0)
+            pass(ShakeHintView.SLIDE_MS)
+            assertEquals("in its place", 0f, hint.translationX, 0.5f)
+            assertEquals("the sheet not yet up", 22.0, hint.pose.sheetOffset, 0.01)
+            pass(1_000)
+            assertEquals("the sheet up", 0.0, hint.pose.sheetOffset, 0.01)
+            assertEquals("the phone at rest", -13.0, hint.pose.angle, 0.01)
+        } finally {
+            ShakeHintView.reducesMotionForTesting = null
+        }
     }
 
+    /** With animations off, nothing moves: it rests in its place and fades in. */
     @Test
-    fun theDashboardsLargestRadiusIsKeptAndAnyLargerIsHalfTheTile() {
-        answer = { config(""""enabled":true,"cornerRadius":24""") }
-        val hint = firstLaunchShowsTheHint()
-        assertEquals("the dashboard's 24: nearly round", 24 * hint.resources.displayMetrics.density, hint.cornerRadiusPx)
-        val round = ShakeHintView(hint.context, ShakeHintConfig(enabled = true, cornerRadiusDp = 60f), dark = false)
-        assertEquals("a circle at most", round.tileWidthPx / 2f, round.cornerRadiusPx)
-    }
-
-    @Test
-    fun aLabelTooLongForTheWindowEndsInAnEllipsis() {
-        val hint = firstLaunchShowsTheHint()
-        val text = hint.getChildAt(1) as TextView
-        assertEquals("two lines at most", 2, text.maxLines)
-        assertEquals(TextUtils.TruncateAt.END, text.ellipsize)
+    fun withAnimationsOffItOnlyFades() {
+        ShakeHintView.reducesMotionForTesting = true
+        try {
+            val hint = firstLaunchShowsTheHint() // a tenth of a second in
+            assertEquals(0f, hint.translationX)
+            assertTrue("fading in: ${hint.alpha}", hint.alpha > 0f && hint.alpha < 0.5f)
+            pass(150)
+            assertTrue("fading in: ${hint.alpha}", hint.alpha > 0.5f && hint.alpha < 0.99f)
+            assertEquals(0f, hint.translationX)
+            assertEquals(-13.0, hint.pose.angle, 0.0)
+        } finally {
+            ShakeHintView.reducesMotionForTesting = null
+        }
     }
 
     /** A screen whose app gives the hint's string a text of its own, as an app's `strings.xml` does. */
@@ -2058,8 +2056,8 @@ class ShakeHintTest {
     }
 
     /**
-     * An app replaces the words by giving the string `catchdev_shake_hint` in its own resources:
-     * the hint says them, to the eye and to a screen reader.
+     * An app replaces the words a screen reader says by giving the string `catchdev_shake_hint` in
+     * its own resources (and those drawn by `catchdev_shake_hint_shake` and `_report`).
      */
     @Test
     fun theWordsAreTheStringTheAppGivesIt() {
@@ -2067,7 +2065,6 @@ class ShakeHintTest {
         phone.open(OwnWordsActivity::class)
         settle()
         val hint = checkNotNull(hint())
-        assertEquals(OWN_WORDS, (hint.getChildAt(1) as TextView).text.toString())
         assertEquals(OWN_WORDS, hint.contentDescription)
     }
 
@@ -2076,8 +2073,8 @@ class ShakeHintTest {
     fun theReadmesExampleIsTheWordsTheDeviceTestMeasures() {
         val readme = File("../README.md").takeIf { it.exists() } ?: File("README.md")
         assertTrue(
-            "the README's example is \"Shake for help\", which ShakeHintOnDeviceTest.theReadmesExampleOfOwnWordsFitsTheTile measures",
-            readme.readText().contains("<string name=\"catchdev_shake_hint\">Shake for help</string>"),
+            "the README's example of the drawn words is \"Help\", which ShakeHintOnDeviceTest.theReadmesExampleOfOwnWordsFitsTheTile draws",
+            readme.readText().contains("<string name=\"catchdev_shake_hint_report\">Help</string>"),
         )
     }
 

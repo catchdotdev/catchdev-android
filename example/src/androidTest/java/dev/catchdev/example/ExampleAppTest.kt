@@ -225,7 +225,7 @@ class ExampleAppTest {
             // What the SDK keeps about the hint: without it, this is a first launch.
             File(context.noBackupFilesDir, "catchdev/shake-hint.json").delete()
             launchApp("test-key", server.url("/").toString()).use { scenario ->
-                val hint = withContentDescription("Shake to Report")
+                val hint = withContentDescription("Shake to report")
                 assertTrue("the hint came up", shownWithin(hint, 20_000))
                 val middle = awaitTheHintsMiddleOnceInPlace(scenario)
 
@@ -397,7 +397,7 @@ class ExampleAppTest {
         while (true) {
             var middle: Point? = null
             scenario.onActivity { activity ->
-                val hint = saying(activity.window.decorView, "Shake to Report") // by its words: R8 keeps no R class of the SDK's
+                val hint = saying(activity.window.decorView, "Shake to report") // by its words: R8 keeps no R class of the SDK's
                 if (hint != null && hint.translationX == 0f && hint.isAttachedToWindow) {
                     val at = IntArray(2).also(hint::getLocationOnScreen)
                     middle = Point(at[0] + hint.width / 2, at[1] + hint.height / 2)

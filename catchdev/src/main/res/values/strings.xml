@@ -12,5 +12,7 @@
     <string name="catchdev_error_network">Couldn\'t reach the server. Check your connection and try again.</string>
     <string name="catchdev_error_auth">Feedback isn\'t set up correctly for this app. Please contact the developer.</string>
     <string name="catchdev_ok">OK</string>
-    <string name="catchdev_shake_hint">Shake to Report</string>
+    <string name="catchdev_shake_hint">Shake to report</string>
+    <string name="catchdev_shake_hint_shake">Shake</string>
+    <string name="catchdev_shake_hint_report">Report</string>
 </resources>

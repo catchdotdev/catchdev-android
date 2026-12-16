@@ -75,10 +75,10 @@ class ZLastShakeHintCaptureStressTest {
 
     @Test
     fun noPictureTakenAtAnyMomentOfTheHintsLifeHasTheHintInIt() {
-        CatchDev.shakeHint.visibleMs = 300 // slides in until 250 ms, there until 550, slides out until 800
+        CatchDev.shakeHint.visibleMs = 300 // slides in until 940 ms, there until 1,240, slides out until 1,740
         val withTheHint = mutableListOf<String>()
         for (app in listOf("quick", "slow", "busy for 505 ms", "busy for 900 ms", "holds its drawing back")) {
-            for (moment in listOf(0L, 255, 640, 806)) {
+            for (moment in listOf(0L, 470, 1_100, 1_500, 1_750)) {
                 startAsOnAFirstLaunch()
                 ActivityScenario.launch(CaptureHostActivity::class.java).use { scenario ->
                     val hint = awaitHint(scenario)
@@ -90,8 +90,9 @@ class ZLastShakeHintCaptureStressTest {
                     scenario.onActivity { activity ->
                         val decor = activity.window.decorView
                         val bottom = decor.height - (hint.layoutParams as ViewGroup.MarginLayoutParams).bottomMargin
-                        // The whole row the hint moves along, wherever in it the hint was.
-                        row = Rect(0, bottom - (48 * activity.resources.displayMetrics.density).toInt(), decor.width, bottom)
+                        // The whole row the hint moves along, wherever in it the hint was: the pill, the
+                        // phone above it and the shadows, 84 dp high.
+                        row = Rect(0, bottom - (84 * activity.resources.displayMetrics.density).toInt(), decor.width, bottom)
                         window = Rect(0, 0, decor.width, decor.height)
                         if (app == "slow") drawSlowly(activity, frames = 30, eachMs = 35)
                         CatchDev.shakeHint.whenGone {

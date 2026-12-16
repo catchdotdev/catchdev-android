@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.6")
+    implementation("dev.catch:catchdev-android:0.2.7")
 }
 ```
 
@@ -109,14 +109,16 @@ The full options reference, including a failed-request recorder for OkHttp:
 
 ## The shake hint
 
-People don't know that they can shake your app. So the SDK tells them: a small square tile, a shaking
-phone above the words **Shake to Report** on two lines, slides into the bottom corner of the screen about a second after a screen of
-your app resumes, when the hint is due, stays about four seconds, and slides out. It is on by
-default, and needs no code.
+People don't know that they can shake your app. So the SDK tells them: a small pill with a little
+phone beside the words **Shake** and **Report** slides into the bottom corner of the screen about a
+second after a screen of your app resumes, when the hint is due. The phone shakes, a report sheet
+comes up on its screen, and after 4.7 seconds in all the pill slides out. It is on by default, and
+needs no code.
 
-**It is a notice, not a button.** For those four seconds it is drawn over the bottom end corner
-of your screen (bottom right; bottom left in a right-to-left language), 16 dp in from the edges and
-above the navigation bar and the keyboard, but it takes no touch: a tap there reaches your view
+**It is a notice, not a button.** For those few seconds it is drawn over the bottom end corner
+of your screen (bottom right; bottom left in a right-to-left language), 16 dp in from the side and
+12 dp above the navigation bar, the keyboard, or a bottom bar of yours (a `BottomNavigationView`, a
+`BottomAppBar` or a toolbar at the bottom; a bar drawn by Compose is not seen), but it takes no touch: a tap there reaches your view
 under it, such as a bottom bar's last tab, and opens nothing. It never takes the focus, so a
 keyboard's Tab and a D-pad pass it by. If that corner holds something people need to see the
 moment a screen opens, make the hint rarer or turn it off:
@@ -129,11 +131,12 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
 - **How often.** At most once in `shakeHintIntervalDays` days, counted on the device from the last
   time it showed. `0` shows it at every launch of the app: once per process, and not again when
   the app comes back to the front. A negative value is `0`.
-- **How it looks.** A tile 72 dp wide and about as high, larger with a large font size (up to
-  90 dp). Set its background colour, its text colour and its corner radius (0 to 24 dp; 14 by
-  default) in the catch.dev dashboard, under your app's **Settings**, where you can also turn it off for every
-  install at once. Left alone, it is dark on a light screen and light on a dark one, as
-  [`reporterAppearance`](#api) says.
+- **How it looks.** A pill 92 by 36 dp at every font size, dark on a light screen and light on a
+  dark one, as [`reporterAppearance`](#api) says. Turn it off for every install at once in the
+  catch.dev dashboard, under your app's **Settings**. (Versions before 0.2.7 also used a corner
+  radius and colours set there. This version draws its own look, and ignores them.) With
+  animations turned off on the device (Settings, Accessibility, Remove animations), nothing moves:
+  the pill fades in and out.
 - **When it shows.** The SDK looks each time one of your activities resumes, a second after it.
   It does not show while the activity's window lacks the focus, as it does while a dialog is over
   it (one you show in `onResume` for consent or a rating, say), or the notification shade is
@@ -142,11 +145,12 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   when the reporter was opened while it showed. A hint that its screen took away sooner (a splash
   screen that moves on, a turn of the phone), or that a dialog came over, comes up again on the
   next screen or once the dialog is gone, at most three times in one run of the app.
-- **Its words.** The text is the string resource `catchdev_shake_hint` ("Shake to Report"). To
-  change it, or to translate it, give a string of the same name in your app's resources, such as
-  `<string name="catchdev_shake_hint">Shake for help</string>` in
-  `res/values/strings.xml` and in each `values-<language>` folder you have. It is set on two lines
-  at most, centred, and a longer text ends in an ellipsis: keep it to two or three short words.
+- **Its words.** Two string resources are drawn, `catchdev_shake_hint_shake` ("Shake") over
+  `catchdev_shake_hint_report` ("Report"), and a screen reader says `catchdev_shake_hint` ("Shake
+  to report"). To change them, or to translate them, give strings of the same names in your app's
+  resources, such as `<string name="catchdev_shake_hint_report">Help</string>` in
+  `res/values/strings.xml` and in each `values-<language>` folder you have. Each drawn word has
+  about 50 dp: keep each to one short word.
 - **What it fetches.** The SDK reads those settings with one small request
   (`GET <endpoint>/api/v1/feedback/config`) when your app comes to the foreground, and keeps the
   answer on the device. Once it has an answer it asks again a day later at the earliest. After a
@@ -167,13 +171,13 @@ CatchDev.shakeHintIntervalDays = 30     // at most once in 30 days; the default 
   run with.
 - **If it fails.** Nothing the hint does can stop your app: whatever goes wrong while it is built
   or shown ends with no hint.
-- **How long.** About four seconds, or as long as the person has asked Android for under
-  Accessibility, **Time to take action** (Android 10 and later).
+- **How long.** 4.7 seconds in all, about three of them at rest, or longer at rest when the person
+  has asked Android for more time under Accessibility, **Time to take action** (Android 10 and
+  later).
 - **Where it is.** In the window of the activity in front, clear of the system bars, the cutout
   and the keyboard. It takes no touches and no focus, and it is never in a report's screenshot. A
-  screen reader says its words once as it appears, and finds nothing there to focus or double-tap.
-  When animations are turned off on the
-  device it appears and disappears without sliding.
+  screen reader says "Shake to report" once as it appears, and finds nothing there to focus or
+  double-tap.
 - Call `start` in your `Application`, or in your first activity's `onCreate`. Started later than
   that, with a screen already showing, the SDK does not know that screen: it asks for the
   settings, and can show the hint, from the next screen that opens or the next time the app comes
@@ -358,7 +362,8 @@ GET <endpoint>/api/v1/feedback/config
 Header: x-access-token: <apiKey>
 Header: User-Agent: catchdev-android/<SDK version>
 Header: X-CatchDev-Internal: 1
-→ { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": "#18181B", "textColor": "#FAFAFA" } }
+→ { "shakeHint": { "enabled": true, "cornerRadius": 14, "backgroundColor": null, "textColor": null } }
+   (only "enabled" is used: the rest is for versions before 0.2.7)
 ```
 
 ## Privacy (Google Play Data Safety)
@@ -556,7 +561,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.6: 0.2.7, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.7: 0.2.8, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was
