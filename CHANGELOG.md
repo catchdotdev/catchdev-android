@@ -4,6 +4,24 @@ What each version of the SDK changed for an app that updates to it, newest first
 a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
 did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
 
+## 0.2.7 (2026-12-16)
+
+### Changed
+
+- **The "Shake to Report" hint is an animated pill**, 92 by 36 dp: a little phone beside the words
+  "Shake" and "Report". It slides in, the phone shakes, a report sheet comes up on its screen, and
+  it slides out after 4.7 seconds in all. With animations removed on the device, it only fades in
+  and out. It is dark in a light app and light in a dark one, and no longer uses the corner radius
+  and colours set in the dashboard, which now only turns it on or off.
+- **It keeps clear of your bottom bar.** It sits 16 dp from the side and 12 above the navigation
+  bar, the keyboard, or a `BottomNavigationView`, `BottomAppBar` or toolbar at the bottom of your
+  screen, so it no longer covers a bottom bar's buttons. Taps still go through it to your app. A
+  screen reader says "Shake to report".
+- **The hint's words are three strings.** `catchdev_shake_hint_shake` ("Shake") and
+  `catchdev_shake_hint_report` ("Report") are drawn; `catchdev_shake_hint` ("Shake to report") is
+  what a screen reader says. An app that gave `catchdev_shake_hint` words of its own now gives them
+  to the two new strings to have them drawn.
+
 ## 0.2.6 (2026-12-14)
 
 ### Changed
