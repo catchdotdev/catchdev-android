@@ -316,8 +316,9 @@ class ShakeHintOnDeviceTest {
                 val decor = activity.window.decorView
                 val density = activity.resources.displayMetrics.density
                 bar = barsAndCutout(decor).bottom
-                tileBelow = (decor.height - hint.bottom).toFloat() // the view is the tile, edge to edge
-                assertEquals("the tile is 16 dp above the navigation bar ($bar px)", bar + 16 * density, tileBelow, 2f)
+                // The view reaches 24 dp below the pill, for its shadow.
+                tileBelow = decor.height - hint.bottom + 24 * density
+                assertEquals("the pill is 12 dp above the navigation bar ($bar px)", bar + 12 * density, tileBelow, 2f)
             }
             assumeTrue("this device's navigation bar takes room at the bottom", bar > 0)
 
@@ -330,14 +331,14 @@ class ShakeHintOnDeviceTest {
                 scenario.onActivity { activity ->
                     val decor = activity.window.decorView
                     barNow = barsAndCutout(decor).bottom
-                    gap = (decor.height - hint.bottom).toFloat()
+                    gap = decor.height - hint.bottom + 24 * activity.resources.displayMetrics.density
                 }
                 if (barNow == 0 && gap < tileBelow - 2f) break
                 SystemClock.sleep(100)
             }
             assumeTrue("this device hid its navigation bar", barNow == 0)
             scenario.onActivity { activity ->
-                assertEquals("16 dp above the bottom of the screen, now nothing covers it", 16 * activity.resources.displayMetrics.density, gap, 2f)
+                assertEquals("12 dp above the bottom of the screen, now nothing covers it", 12 * activity.resources.displayMetrics.density, gap, 2f)
                 assertNotNull("the same hint, still up", hint.parent)
             }
         }
@@ -485,8 +486,8 @@ class ShakeHintOnDeviceTest {
                     flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
                 }
                 val found = waitFor({ "the hint, asked for with every view" }) { nodesSaying(automation.rootInActiveWindow, "Shake to report").takeIf { it.isNotEmpty() } }
-                // The hint, then its words' own view: text, and neither takes a click or the focus.
-                assertEquals("found by its words, as text that takes no click or focus", List(2) { "${TextView::class.java.name} clickable=false focusable=false" }, found)
+                // The hint, one view that draws its words itself: text, which takes no click or focus.
+                assertEquals("found by its words, as text that takes no click or focus", listOf("${TextView::class.java.name} clickable=false focusable=false"), found)
             }
         } finally {
             automation.serviceInfo = before
