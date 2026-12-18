@@ -94,7 +94,7 @@ class RealBackendTest {
         CatchDev.shakeHint.visibleMs = ShakeHint.VISIBLE_MS
     }
 
-    // check: android <run>-default <sdk version> type=feedback severity=- area=- email=-
+    // check: android <run>-default <sdk version> type=feedback severity=- area=- email=- traceId~="^[0-9a-f]{32}$"
     @Test
     fun sendsAReportToARealBackend() {
         assumeStep("")
@@ -122,7 +122,7 @@ class RealBackendTest {
     }
 
     // The one flow whose screen the app has named, as an app that shows them all in one activity does.
-    // check: android <run>-bug <sdk version> type=bug severity=annoying area=Payments email=reporter@example.test screenName=Checkout meta.catchdev.breadcrumbs~=Checkout
+    // check: android <run>-bug <sdk version> type=bug severity=annoying area=Payments email=reporter@example.test screenName=Checkout meta.catchdev.breadcrumbs~=Checkout traceId~="^[0-9a-f]{32}$"
     @Test
     fun sendsABugReportWithItsSeverityAreaAndContactEmail() {
         assumeStep("")
@@ -154,7 +154,7 @@ class RealBackendTest {
      *
      * It expects the backend to have the hint on for an app nobody has changed the settings of.
      */
-    // check: android <run>-hint <sdk version> type=feedback severity=- area=- email=-
+    // check: android <run>-hint <sdk version> type=feedback severity=- area=- email=- traceId~="^[0-9a-f]{32}$"
     @Test
     fun theHintComesUpWithTheBackendsConfigAndAReportOpenedOverItIsSent() {
         assumeStep("")
@@ -276,7 +276,7 @@ class RealBackendTest {
      * the same key and endpoint, and nothing else, delivers what the earlier launch saved.
      * Delivered once: the job's check of what was stored fails on a second copy.
      */
-    // check: android <run>-offline <sdk version>
+    // check: android <run>-offline <sdk version> traceId~="^[0-9a-f]{32}$"
     @Test
     fun theNextLaunchDeliversTheSavedReportOnce() {
         assumeStep("deliver")

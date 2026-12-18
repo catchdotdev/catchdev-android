@@ -4,6 +4,19 @@ What each version of the SDK changed for an app that updates to it, newest first
 a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
 did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
 
+## 0.2.8 (unreleased)
+
+### Added
+
+- **Traces.** Each screen the user visits has a trace, in the format of W3C Trace Context, which
+  OpenTelemetry uses. `CatchDev.traceparent()` returns a `traceparent` header for your app's
+  requests to your servers, with a new span id on each call; `CatchDev.traceparent(false)` marks
+  the request as not sampled. A new trace starts when the trail of screens records a visit, and
+  after `reset()`.
+- **A report names its trace.** It carries the trace of the screen it was written on, as the new
+  `traceId` field, and each breadcrumb the trace of its visit. A report sent later from the queue
+  keeps them, and one queued by an earlier version is sent without them.
+
 ## 0.2.7 (2026-12-16)
 
 ### Changed

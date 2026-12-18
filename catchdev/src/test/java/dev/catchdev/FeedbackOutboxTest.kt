@@ -185,6 +185,67 @@ class FeedbackOutboxTest {
         assertEquals(1, reloaded.blobs.size)
     }
 
+    // MARK: - 1b. A report keeps the traces it was written in
+
+    /**
+     * Sent later from the queue, in another trace or another process, a report still names the
+     * trace of the screen it was written on, and each breadcrumb the trace of its visit.
+     */
+    @Test
+    fun aQueuedReportKeepsItsTraceAndItsBreadcrumbsTraces() {
+        server.enqueue(ok("fb_1"))
+        val outbox = outbox()
+        val report = report().apply {
+            traceId = "4bf92f3577b34da6a3ce929d0e0e4736"
+            breadcrumbs = listOf(
+                Breadcrumb("Home", "2026-12-17T10:00:00.000Z", "0af7651916cd43dd8448eb211c80319c"),
+                Breadcrumb("Cart", "2026-12-17T10:00:05.000Z", "4bf92f3577b34da6a3ce929d0e0e4736"),
+            )
+        }
+        assertTrue(outbox.enqueue(report, emptyList()))
+        assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", reportJson(report.reportId).getString("traceId"))
+
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_1"), deliver(outbox, report.reportId))
+        val body = unescaped(server.takeRequest().body.readUtf8())
+        assertEquals("4bf92f3577b34da6a3ce929d0e0e4736", field(body, "traceId"))
+        val crumbs = JSONObject(field(body, "meta")).getJSONArray("catchdev.breadcrumbs")
+        assertEquals(
+            listOf("0af7651916cd43dd8448eb211c80319c", "4bf92f3577b34da6a3ce929d0e0e4736"),
+            List(crumbs.length()) { crumbs.getJSONObject(it).getString("traceId") },
+        )
+    }
+
+    /** What 0.2.7 and earlier queued has no trace: it is delivered all the same, and names none. */
+    @Test
+    fun aReportQueuedBeforeTracesIsStillDelivered() {
+        server.enqueue(ok("fb_old"))
+        val outbox = outbox()
+        val report = report()
+        assertTrue(outbox.enqueue(report, emptyList()))
+        File(entryDir(report.reportId), "report.json").writeText( // as 0.2.7 wrote it
+            """{"message":"Login is broken","type":"bug","reportId":"${report.reportId}","time":"${report.time}",""" +
+                """"sdk":"catchdev-android","sdkVersion":"0.2.7","severity":"blocks","platform":"android",""" +
+                """"screenName":"Cart","sessionId":"ses_1","breadcrumbs":[""" +
+                """{"screen":"Home","time":"2026-12-16T10:00:00.000Z"},{"screen":"Cart","time":"2026-12-16T10:00:05.000Z"}]}""",
+        )
+
+        assertEquals(OutboxDelivery.Outcome.Delivered("fb_old"), deliver(outbox, report.reportId))
+        val body = unescaped(server.takeRequest().body.readUtf8())
+        assertFalse(body.contains("name=\"traceId\""))
+        assertEquals("Cart", field(body, "screenName"))
+        val crumbs = JSONObject(field(body, "meta")).getJSONArray("catchdev.breadcrumbs")
+        assertEquals(listOf("Home", "Cart"), List(crumbs.length()) { crumbs.getJSONObject(it).getString("screen") })
+        assertFalse(crumbs.getJSONObject(0).has("traceId") || crumbs.getJSONObject(1).has("traceId"))
+        assertEquals(0, outbox.count())
+    }
+
+    /** One text field of a multipart report (this suite's boundary is `B`). */
+    private fun field(body: String, name: String): String {
+        val marker = "name=\"$name\"\r\n\r\n"
+        assertTrue("the report has a $name field", body.contains(marker))
+        return body.substringAfter(marker).substringBefore("\r\n--B")
+    }
+
     // MARK: - 2 + 3. Deliver, then ack-then-delete
 
     @Test

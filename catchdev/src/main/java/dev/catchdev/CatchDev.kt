@@ -152,6 +152,10 @@ object CatchDev {
     @Volatile
     private var pendingScreenName: String? = null
 
+    /** The trace that was current as the reporter about to open was asked for: taken with its screen's name. */
+    @Volatile
+    private var pendingTraceId: String? = null
+
     // ---- Public API ----
 
     /**
@@ -250,7 +254,8 @@ object CatchDev {
      *   open go too.
      * - Clears the identity set with [setUser] / [setUserEmail], the custom metadata, the
      *   breadcrumb trail and the recorded failed requests.
-     * - Starts a new session id, so reports sent before and after can't be linked by it.
+     * - Starts a new session id and a new trace ([traceparent]), so reports and requests from
+     *   before and after can't be linked by them.
      *
      * The SDK stays started: the key, the endpoint, the environment and the options are kept.
      * The files are deleted before this returns. Called before [start], it clears what is in
@@ -440,6 +445,27 @@ object CatchDev {
             screens.recordsUnnamed = value
         }
 
+    /**
+     * A `traceparent` header for a request your app makes to its own servers:
+     * `00-<trace id>-<span id>-01`, in the format of W3C Trace Context, which OpenTelemetry uses.
+     * A server that reads it reports the errors of that request in the same trace, and Catch's
+     * dashboard links them to the reports sent from the same screen.
+     *
+     * - The trace is the screen's. Each visit that the trail of breadcrumbs records starts one: a
+     *   new screen, or a new name given with [setScreen]. Coming back from the background, a
+     *   rotation and the reporter start none. A report carries the trace of the screen it was
+     *   written on, and [reset] starts a new one.
+     * - Each call has a new span id: call it once for each request.
+     * - With [sampled] `false` the value ends in `00` instead of `01`. A server that follows its
+     *   caller's choice, as OpenTelemetry's default sampler does, then records nothing of that
+     *   request.
+     *
+     * Call it from any thread, before [start] too. It sends and stores nothing.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun traceparent(sampled: Boolean = true): String = TraceIds.traceparent(screens.traceId, sampled)
+
     /** Print SDK diagnostics to logcat (tag `CatchDev`). Off by default. */
     @JvmStatic
     var isDebugLoggingEnabled: Boolean
@@ -520,6 +546,9 @@ object CatchDev {
                     Log.w(TAG, "presentReporter(): the screen in front went away — ignored.")
                 } else {
                     pendingScreenName = screens.nameOf(from)
+                    // With the name and the screenshot: a report sent later, from the queue,
+                    // still names the trace of the screen it was written on.
+                    pendingTraceId = screens.traceId
                     captureAndLaunch(from, present)
                 }
             }
@@ -577,6 +606,12 @@ object CatchDev {
         return name
     }
 
+    internal fun consumePendingTraceId(): String? {
+        val trace = pendingTraceId
+        pendingTraceId = null
+        return trace
+    }
+
     /** Test-only: seed a screenshot so the reporter shows an attachment without a live capture. */
     internal fun setPendingScreenshotForTesting(bitmap: Bitmap) {
         pendingScreenshot = bitmap
@@ -611,6 +646,7 @@ object CatchDev {
         contactEmail: String? = null,
         attachments: List<PendingBlob> = emptyList(),
         screenName: String? = null,
+        traceId: String? = null,
         excluded: Set<DiagnosticId> = emptySet(),
         reportId: String? = null,
         callback: (OutboxDelivery.Outcome) -> Unit,
@@ -652,6 +688,8 @@ object CatchDev {
                 // Starts empty: each attachment's reference is folded in as its bytes land in R2.
                 this.attachments = emptyList()
                 this.screenName = screenName
+                // The reporter's, from when it was opened: never the trace current now.
+                this.traceId = traceId
                 this.platform = DeviceContext.PLATFORM
                 this.appVersion = DeviceContext.appVersion(context)
                 this.appBuild = DeviceContext.appBuild(context)

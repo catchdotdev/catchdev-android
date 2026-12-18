@@ -30,6 +30,23 @@ class FeedbackReportTest {
         assertEquals("{\"a\":\"1\",\"b\":\"2\"}", report.metadataJson())
     }
 
+    /** In `meta`, each visit names its trace. One queued by an SDK before 0.2.8 has none, and says nothing. */
+    @Test
+    fun eachBreadcrumbInMetaCarriesTheTraceOfItsVisit() {
+        val report = FeedbackReport("hi").apply {
+            breadcrumbs = listOf(
+                Breadcrumb("Home", "2026-12-17T10:00:00.000Z", "4bf92f3577b34da6a3ce929d0e0e4736"),
+                Breadcrumb("Cart", "2026-12-17T10:00:05.000Z"),
+            )
+        }
+        assertEquals(
+            "{\"catchdev.breadcrumbs\":[" +
+                "{\"screen\":\"Home\",\"time\":\"2026-12-17T10:00:00.000Z\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\"}," +
+                "{\"screen\":\"Cart\",\"time\":\"2026-12-17T10:00:05.000Z\"}]}",
+            report.metadataJson(),
+        )
+    }
+
     /**
      * The backend answers a message over 5,000 characters with a 400, which is permanent: the
      * report would be deleted. Whoever builds a report, it carries no more than that.

@@ -31,7 +31,15 @@ import kotlin.reflect.KClass
  */
 class Phone : ExternalResource() {
     /** Where a report says it was sent from: its screen, and the trail of screens, oldest first. */
-    data class Report(val screen: String?, val trail: List<String>)
+    data class Report(val screen: String?, val trail: List<String>) {
+        /** The trace the report names. Not compared: a test of screens compares the screens alone. */
+        var traceId: String? = null
+            internal set
+
+        /** The trace of each visit in [trail]. Not compared either. */
+        var trailTraces: List<String?> = emptyList()
+            internal set
+    }
 
     private class Opened(val controller: ActivityController<out HostActivity>, val translucent: Boolean)
 
@@ -199,11 +207,15 @@ class Phone : ExternalResource() {
         reporter.stop().destroy()
 
         val body = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
-        val trail = JSONObject(field(body, "meta")!!).optJSONArray("catchdev.breadcrumbs")
+        val crumbs = JSONObject(field(body, "meta")!!).optJSONArray("catchdev.breadcrumbs")
+        val visits = List(crumbs?.length() ?: 0) { crumbs!!.getJSONObject(it) }
         return Report(
             screen = field(body, "screenName"),
-            trail = List(trail?.length() ?: 0) { trail!!.getJSONObject(it).getString("screen") },
-        )
+            trail = visits.map { it.getString("screen") },
+        ).apply {
+            traceId = field(body, "traceId")
+            trailTraces = visits.map { if (it.has("traceId")) it.getString("traceId") else null }
+        }
     }
 
     /**

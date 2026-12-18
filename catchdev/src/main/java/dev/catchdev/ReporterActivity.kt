@@ -101,6 +101,9 @@ class ReporterActivity : Activity() {
 
     private val excluded = mutableSetOf<DiagnosticId>()
     private var screenName: String? = null
+
+    /** The trace that was current when this reporter was asked for, taken with [screenName]. */
+    private var traceId: String? = null
     private val reportId = java.util.UUID.randomUUID().toString()
     private var originalScreenshot: Bitmap? = null
 
@@ -160,6 +163,7 @@ class ReporterActivity : Activity() {
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenshotMissing = CatchDev.consumeScreenshotFailed()
         screenName = CatchDev.consumePendingScreenName()
+        traceId = CatchDev.consumePendingTraceId()
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
         // Before the screen is built, which shows the note when there is no screenshot: a capture
@@ -996,6 +1000,7 @@ class ReporterActivity : Activity() {
         val chosenArea = area
         val excludedSnapshot = excluded.toSet()
         val name = screenName
+        val trace = traceId
         val id = reportId
 
         // CatchDev keeps the callback below until the delivery ends, minutes after the user may
@@ -1006,7 +1011,7 @@ class ReporterActivity : Activity() {
         sendExecutor.execute {
             val saved = CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
-                contactEmail = contact, attachments = blobs, screenName = name,
+                contactEmail = contact, attachments = blobs, screenName = name, traceId = trace,
                 excluded = excludedSnapshot, reportId = id,
             ) { outcome -> screen.get()?.showSendOutcome(outcome) }
             if (saved) screen.get()?.let { it.runOnUiThread { it.offerToLeaveWhileSending() } }

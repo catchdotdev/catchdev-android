@@ -23,7 +23,7 @@ repositories by default, so the dependency is the only line to add:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.catch:catchdev-android:0.2.7")
+    implementation("dev.catch:catchdev-android:0.2.8")
 }
 ```
 
@@ -85,6 +85,7 @@ CatchDev.setUser(id)                            // who is using the app: your ow
 CatchDev.setUser(id, email)                     // the same, with an address to answer
 CatchDev.reset()                                // on sign-out: forget the user, delete queued reports
 CatchDev.setScreen("Cart")                      // name the screen that is showing: see Screen names
+CatchDev.traceparent()                          // a traceparent header for your own requests: see Traces
 CatchDev.setMetadata(mapOf("plan" to "pro"))    // custom key/values
 CatchDev.setEnvironment("production")           // tag the environment
 CatchDev.isShakeToReportEnabled = false         // disable the shake trigger
@@ -313,6 +314,48 @@ The SDK still records activities by itself, so in such an app the trail can star
 `MainActivity`, which shows before the first of its screens does. Set
 `CatchDev.isAutomaticBreadcrumbsEnabled = false` to record only the screens you name.
 
+## Traces
+
+Each screen the user visits has a trace: a random id in the format of
+[W3C Trace Context](https://www.w3.org/TR/trace-context/), which OpenTelemetry uses. A report
+carries the trace of the screen it was sent from. Send the same trace with your app's requests to
+your servers, and Catch's dashboard links the report to the errors your servers had while that
+screen showed.
+
+`CatchDev.traceparent()` returns the value of a `traceparent` header,
+`00-<trace id>-<span id>-01`. Call it for each request. With OkHttp, add it in an interceptor:
+
+```kotlin
+val client = OkHttpClient.Builder()
+    .addInterceptor { chain ->
+        val request = chain.request().newBuilder()
+            .header("traceparent", CatchDev.traceparent())
+            .build()
+        chain.proceed(request)
+    }
+    .build()
+```
+
+With `HttpURLConnection`, set it before you connect:
+
+```kotlin
+connection.setRequestProperty("traceparent", CatchDev.traceparent())
+```
+
+On your server, Catch's server SDKs or OpenTelemetry read the header, and report the server's
+errors in the same trace.
+
+- A new trace starts when the trail of screens records a visit: another screen, or a new name
+  given with `setScreen`. Coming back from the background, a rotation and the reporter start none.
+  `reset()` starts one too.
+- Each call has a new span id, in the trace of the screen that is showing.
+- `CatchDev.traceparent(sampled = false)` (in Java, `CatchDev.traceparent(false)`) ends in `00`
+  instead of `01`. A server that follows its caller's choice, as OpenTelemetry's default sampler
+  does, then records nothing of that request.
+- Add it to requests to your own servers only. A trace id names no user and no device, but it
+  links the requests made from one screen.
+- Call it from any thread, before `start` too. It sends nothing and stores nothing.
+
 ## How it works
 
 `start` installs an app-wide shake detector (an accelerometer listener registered via
@@ -345,10 +388,11 @@ on its own, straight to storage, and the report is posted last, naming the attac
 2. POST <endpoint>/api/v1/feedback/report          multipart/form-data
    Header: x-access-token: <apiKey>
    Fields: message, type, severity?, area?, attachments? (JSON: each upload's key, kind,
-           contentType, size, filename?, annotated?), screenName?, email?, userId?, appVersion?,
-           appBuild?, osVersion?, device?, platform=android, environment?, locale?,
+           contentType, size, filename?, annotated?), screenName?, traceId?, email?, userId?,
+           appVersion?, appBuild?, osVersion?, device?, platform=android, environment?, locale?,
            timezone?, sdk, sdkVersion, time, reportId,
-           meta (JSON: your metadata, the breadcrumbs, the session id, failed requests)
+           meta (JSON: your metadata, the breadcrumbs with their trace ids, the session id,
+           failed requests)
 ```
 
 A retry mints fresh upload URLs for whatever hasn't uploaded yet and posts the report again
@@ -421,7 +465,9 @@ your behalf as a service provider, which Google doesn't count as sharing.
 | Personal info → Email address | An email you pass to `setUser`, or the contact field if you turn it on |
 
 Declare whatever you put in `setMetadata` as well. The SDK creates no device or advertising
-identifier: its session id is random, and new each time the app starts and after `reset()`.
+identifier: its session id is random, and new each time the app starts and after `reset()`. Its
+trace ids are random too, new for each screen the user visits and after `reset()`, and kept on the
+device only in a report that waits to be sent.
 
 Secure (`FLAG_SECURE`) screens are skipped. Failed requests you record
 with `recordFailedRequest` are cut down to method, `scheme://host/path` and status: the query
@@ -445,8 +491,9 @@ CatchDev.reset()
 It deletes every report still queued on the device, attachments included: they are not sent,
 and the listener is not called for them. Files a closed reporter left staged go too. It also
 clears the identity set with `setUser` / `setUserEmail`, the custom metadata, the breadcrumb
-trail and the failed requests you recorded, and starts a new session id, so reports sent before
-and after can't be linked by it. The screen that is showing keeps the name you gave it.
+trail and the failed requests you recorded, and starts a new session id and a new
+[trace](#traces), so reports and requests from before and after can't be linked by them. The screen
+that is showing keeps the name you gave it.
 The SDK stays started with the same key, endpoint, environment and options, so set any app-wide
 metadata again afterwards. A report whose upload is already under way may still arrive. If you
 call `reset` before `start`, the queue is deleted when `start` is next called.
@@ -562,7 +609,7 @@ CI passes on it, the [Release workflow](.github/workflows/release.yml) publishes
 Maven Central, waits until Maven Central serves it, and tags the commit it was built from. A
 push that leaves the version alone releases nothing.
 
-- A new version must be the next patch, minor or major (after 0.2.7: 0.2.8, 0.3.0 or 1.0.0), so
+- A new version must be the next patch, minor or major (after 0.2.8: 0.2.9, 0.3.0 or 1.0.0), so
   a typo can't be published for good. A jump on purpose is a run by hand:
   `gh workflow run release.yml --ref main -f dry_run=false -f allow_version_jump=true`
 - Don't tag a version by hand: the workflow takes a version with a tag as released. If one was
