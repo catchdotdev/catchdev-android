@@ -46,10 +46,12 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     /**
      * The trace of the visit the user is on, which its breadcrumb carries and
      * [CatchDev.traceparent] hands out until the next. There is one from the moment the SDK is
-     * loaded, and [clearTrail] starts another: the first visit the trail takes after either keeps
-     * it, since the requests its activity made before it was resumed carried it. Each visit after
-     * that starts one. A visit the trail doesn't take starts none. Read without the lock, from any
-     * thread. Never written to disk, so a new process starts a trace of its own.
+     * loaded, and [clearTrail] starts another. While the trail is empty, each of the app's
+     * activities that is made starts one, which the first visit the trail takes keeps: the
+     * requests its activity made before it was resumed carried it, and the work the app did
+     * before (in a process Android started for a push message, say) is left out. Each visit after
+     * the first starts one. A visit the trail doesn't take starts none. Read without the lock, from
+     * any thread. Never written to disk, so a new process starts a trace of its own.
      */
     @Volatile
     var traceId: String = TraceIds.traceId()
@@ -112,7 +114,8 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
 
     /**
      * Add the screen to the trail, unless it is already the last one there, under the same name.
-     * A visit it adds starts a trace, unless it is the first: that one keeps the trace there was.
+     * A visit it adds starts a trace, unless it is the first: that one keeps the trace there is,
+     * started as its activity was made (onActivityCreated).
      */
     private fun visit(screen: Screen) {
         val activity = screen.activity.get() ?: return
@@ -153,6 +156,9 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
             savedInstanceState?.getString(ID_KEY)?.let { screen.id = it }
             // A name it has already was given since the state was saved.
             if (screen.name == null) screen.name = savedInstanceState?.getString(NAME_KEY)
+            // The first screen since the SDK started or was reset is being made: what it asks
+            // for from here on is in a trace of its own, which its visit keeps.
+            if (trail.isEmpty()) traceId = TraceIds.traceId()
         }
 
     /** The user is coming back to it. Its `onNewIntent`, or a result it asked for, comes before it is resumed. */

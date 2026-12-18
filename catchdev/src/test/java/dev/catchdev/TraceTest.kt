@@ -77,11 +77,13 @@ class TraceTest {
 
     /**
      * A request the app makes before it starts the SDK, in `Application.onCreate`, has a trace too.
-     * The first screen makes its first requests before it is resumed, when the trail takes it:
-     * they carry that trace, and the screen keeps it, so a report from it is linked to them.
+     * The first screen makes its first requests in `onCreate`, before it is resumed and the trail
+     * takes it: they carry a trace started as it was made, which the screen keeps, so a report
+     * from it is linked to them. What the app did before, such as work in a process Android started
+     * for a push message, is in the other trace, and is linked to no screen.
      */
     @Test
-    fun thereIsATraceBeforeStartAndTheFirstScreenKeepsIt() {
+    fun thereIsATraceBeforeStartAndTheFirstScreenHasOneFromWhenItWasMade() {
         val loaded = CatchDev.traceparent()
         assertTrue(loaded, Regex("00-[0-9a-f]{32}-[0-9a-f]{16}-01").matches(loaded))
 
@@ -89,12 +91,12 @@ class TraceTest {
         assertEquals(trace(loaded), trace())
         var asItWasMade: String? = null
         phone.open(MainActivity::class) { asItWasMade = trace() }
-        assertEquals("its requests before it showed", trace(loaded), asItWasMade)
-        assertEquals("the first screen keeps it", trace(loaded), trace())
+        assertNotEquals("the screen's own, not the work before it", trace(loaded), asItWasMade)
+        assertEquals("its visit keeps the one its requests carried", asItWasMade, trace())
 
         phone.open(ProductActivity::class)
-        assertNotEquals("the next starts one", trace(loaded), trace())
-        assertEquals(trace(loaded), phone.report().trailTraces.first())
+        assertNotEquals("the next starts one", asItWasMade, trace())
+        assertEquals(listOf(asItWasMade, trace()), phone.report().trailTraces)
     }
 
     // MARK: - When it changes
@@ -141,6 +143,44 @@ class TraceTest {
         assertEquals("back from the reporter is the same visit", cart, trace())
     }
 
+    /** With the trail empty after a reset, the reporter is still none of the app's screens: it starts no trace. */
+    @Test
+    fun afterAResetTheReporterStartsNoTraceEither() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+        CatchDev.reset()
+        val signedOut = trace()
+
+        phone.openTheReporterAndCancel {
+            assertEquals(signedOut, trace())
+            AnnotateBridge.input = Bitmap.createBitmap(10, 10, Bitmap.Config.ARGB_8888)
+            val drawing = Robolectric.buildActivity(AnnotateActivity::class.java).setup()
+            assertEquals(signedOut, trace())
+            drawing.pause().stop().destroy()
+        }
+        assertEquals("the screen it was opened on is the first visit, and keeps it", signedOut, trace())
+    }
+
+    /**
+     * With automatic breadcrumbs off, each screen made before the first the trail takes has a
+     * trace of its own: the first named one keeps the trace of the activity it names, not the
+     * requests of the screens before it.
+     */
+    @Test
+    fun withAutomaticBreadcrumbsOffEachScreenMadeBeforeTheFirstNamedOneHasItsOwnTrace() {
+        CatchDev.isAutomaticBreadcrumbsEnabled = false
+        phone.startSdk()
+        var splash: String? = null
+        phone.open(MainActivity::class) { splash = trace() }
+        var product: String? = null
+        phone.open(ProductActivity::class) { product = trace() }
+        assertNotEquals(splash, product)
+
+        CatchDev.setScreen("Cart")
+        assertEquals(product, trace())
+        assertEquals(listOf(product), phone.report().trailTraces)
+    }
+
     @Test
     fun withAutomaticBreadcrumbsOffAScreenWithoutANameStartsNoTrace() {
         CatchDev.isAutomaticBreadcrumbsEnabled = false
@@ -166,11 +206,27 @@ class TraceTest {
         assertNotEquals(signedIn, signedOut)
         assertEquals(signedOut, trace())
 
-        // The first visit after it keeps it; the one after that starts another.
-        phone.open(ProductActivity::class)
+        // The same screen, back from the background, is the first visit: it keeps that trace,
+        // which its requests since the reset carried. The visit after it starts another.
+        phone.goHomeAndComeBack()
         assertEquals(signedOut, trace())
         CatchDev.setScreen("Sign in")
         assertNotEquals(signedOut, trace())
+    }
+
+    /** A screen made while the trail is empty, after a reset, has a trace from when it was made. */
+    @Test
+    fun aScreenMadeAfterAResetHasATraceFromWhenItWasMade() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+        CatchDev.reset()
+        val signedOut = trace()
+
+        var asItWasMade: String? = null
+        phone.open(ProductActivity::class) { asItWasMade = trace() }
+        assertNotEquals(signedOut, asItWasMade)
+        assertEquals(asItWasMade, trace())
+        assertEquals(listOf(asItWasMade), phone.report().trailTraces)
     }
 
     /**
