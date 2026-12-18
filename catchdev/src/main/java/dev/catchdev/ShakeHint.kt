@@ -92,7 +92,9 @@ internal class ShakeHint(
     var visibleMs = VISIBLE_MS
 
     private val http = Http()
-    private val main = Handler(Looper.getMainLooper())
+
+    /** Made when it is first used: `CatchDev` makes the hint as it loads, also in an app's unit tests, where Android's methods throw. */
+    private val main by lazy { Handler(Looper.getMainLooper()) }
 
     /**
      * The hint's own threads, which end when idle, so the SDK keeps none for a request made once

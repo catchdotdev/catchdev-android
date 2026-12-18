@@ -12,10 +12,12 @@ did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](http
   OpenTelemetry uses. `CatchDev.traceparent()` returns a `traceparent` header for your app's
   requests to your servers, with a new span id on each call; `CatchDev.traceparent(false)` marks
   the request as not sampled. A new trace starts when the trail of screens records a visit, and
-  after `reset()`.
+  after `reset()`. It works in your app's unit tests on the JVM too, without Robolectric.
 - **A report names its trace.** It carries the trace of the screen it was written on, as the new
   `traceId` field, and each breadcrumb the trace of its visit. A report sent later from the queue
-  keeps them, and one queued by an earlier version is sent without them.
+  keeps them, and one queued by an earlier version is sent without them. A reporter that Android
+  makes again, after a rotation or in a new process, sends the trace it was opened in; one that is
+  open when you call `reset()` sends none.
 
 ## 0.2.7 (2026-12-16)
 

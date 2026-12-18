@@ -2,8 +2,11 @@ package dev.catchdev
 
 import android.graphics.Bitmap
 import android.os.Bundle
+import okhttp3.mockwebserver.MockResponse
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -12,6 +15,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
@@ -150,7 +155,10 @@ class TraceTest {
         assertEquals("until the trail takes a visit", signedOut, trace())
     }
 
-    /** It goes with a report, never with what Android keeps of a screen: a new process starts a trace of its own. */
+    /**
+     * It goes with a report, never with what Android keeps of the app's screens: a new process
+     * starts a trace of its own. (The reporter keeps the one it was opened in: see below.)
+     */
     @Test
     fun theTraceIsNotInTheStateAScreenSaves() {
         phone.startSdk()
@@ -185,6 +193,28 @@ class TraceTest {
         assertEquals(cart, report.traceId)
     }
 
+    /**
+     * The trace of a screen leads to the server's errors from that visit, so it says as much about
+     * where the user was as the screen's name: a report that leaves the screen out leaves its trace
+     * out too. The breadcrumbs keep theirs.
+     */
+    @Test
+    fun aReportThatLeavesTheScreenOutLeavesItsTraceOut() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        val cart = trace()
+
+        val withTheScreen = submitFromHere(excluded = emptySet())
+        assertEquals("Cart", field(withTheScreen, "screenName"))
+        assertEquals(cart, field(withTheScreen, "traceId"))
+
+        val withoutIt = submitFromHere(excluded = setOf(DiagnosticId.SCREEN))
+        assertNull(field(withoutIt, "screenName"))
+        assertNull(field(withoutIt, "traceId"))
+        val crumbs = JSONObject(field(withoutIt, "meta")!!).getJSONArray("catchdev.breadcrumbs")
+        assertEquals(listOf(cart), List(crumbs.length()) { crumbs.getJSONObject(it).getString("traceId") })
+    }
+
     @Test
     fun eachBreadcrumbCarriesTheTraceOfItsVisit() {
         phone.startSdk()
@@ -199,6 +229,74 @@ class TraceTest {
         assertEquals(listOf("Home", "Cart", "ProductActivity"), report.trail)
         assertEquals(listOf(home, cart, product), report.trailTraces)
         assertEquals(product, report.traceId)
+    }
+
+    // MARK: - A reporter that is open
+
+    /**
+     * The app signs the user out while the reporter is open: the report is not linked to the
+     * requests of the user before. A reporter opened after the reset carries its screen's trace.
+     */
+    @Test
+    fun aReporterOpenAcrossAResetSendsNoTrace() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+
+        val signedOut = phone.report(whileOpen = { CatchDev.reset() })
+        assertEquals("the screen keeps its name", "Account", signedOut.screen)
+        assertNull(signedOut.traceId)
+
+        val next = trace()
+        assertEquals(next, phone.report().traceId)
+    }
+
+    /** A reporter that Android makes again after a rotation the app doesn't handle sends the trace it was opened in. */
+    @Test
+    fun aTurnedReporterSendsTheTraceItWasOpenedIn() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        val cart = trace()
+
+        assertEquals(cart, phone.report(whileOpen = phone::rotateTheReporter).traceId)
+    }
+
+    /**
+     * A reporter that Android makes again after the app's process ended in the background sends
+     * the trace it was opened in. Also when that process had reset before: a count of resets is
+     * its own process's.
+     */
+    @Test
+    fun aReporterInANewProcessSendsTheTraceItWasOpenedIn() {
+        CatchDev.reset() // a user signed out before this one signed in
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        val cart = trace()
+
+        assertEquals(cart, phone.report(whileOpen = { phone.loseTheProcessUnderTheReporter() }).traceId)
+    }
+
+    /** A reset takes the trace away from a reporter that Android makes again, before or after the new process starts. */
+    @Test
+    fun aResetTakesTheTraceFromAReporterAndroidMakesAgain() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+
+        val turned = phone.report(whileOpen = {
+            CatchDev.reset()
+            phone.rotateTheReporter()
+        })
+        assertNull("reset, then turned", turned.traceId)
+
+        val inANewProcess = phone.report(whileOpen = {
+            CatchDev.reset()
+            phone.loseTheProcessUnderTheReporter()
+        })
+        assertNull("reset, then the process ended", inANewProcess.traceId)
+
+        val resetThere = phone.report(whileOpen = {
+            phone.loseTheProcessUnderTheReporter(meanwhile = { CatchDev.reset() })
+        })
+        assertNull("the process ended, and the new one reset", resetThere.traceId)
     }
 
     // MARK: - Any thread
@@ -238,6 +336,27 @@ class TraceTest {
 
     /** The trace id in a `traceparent` value. */
     private fun trace(traceparent: String = CatchDev.traceparent()) = traceparent.split("-")[1]
+
+    /**
+     * Send a report as the reporter does, opened on the screen in front with nothing left out but
+     * [excluded], and return the multipart body the backend got.
+     */
+    private fun submitFromHere(excluded: Set<DiagnosticId>): String {
+        phone.server.enqueue(MockResponse().setBody("{\"id\":\"fb_1\"}"))
+        val sent = CountDownLatch(1)
+        CatchDev.submit(
+            message = "From here", screenName = "Cart", trace = CatchDev.traceForReporter(), excluded = excluded,
+        ) { sent.countDown() }
+        assertTrue("it was sent", sent.await(10, TimeUnit.SECONDS))
+        return phone.server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
+    }
+
+    /** One text field of a multipart body, or null when it has no such field. */
+    private fun field(body: String, name: String): String? {
+        val marker = "name=\"$name\"\r\n\r\n"
+        if (!body.contains(marker)) return null
+        return body.substringAfter(marker).substringBefore("\r\n")
+    }
 
     /** Every value in a saved state, nested ones too, as text. */
     private fun flatten(state: Bundle): List<String> =

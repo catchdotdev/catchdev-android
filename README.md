@@ -348,13 +348,17 @@ errors in the same trace.
 - A new trace starts when the trail of screens records a visit: another screen, or a new name
   given with `setScreen`. Coming back from the background, a rotation and the reporter start none.
   `reset()` starts one too.
+- A report carries the trace the reporter was opened in, also when Android makes the reporter
+  again after a rotation or in a new process. A reporter that is open when you call `reset()` sends
+  its report with no trace.
 - Each call has a new span id, in the trace of the screen that is showing.
 - `CatchDev.traceparent(sampled = false)` (in Java, `CatchDev.traceparent(false)`) ends in `00`
   instead of `01`. A server that follows its caller's choice, as OpenTelemetry's default sampler
   does, then records nothing of that request.
 - Add it to requests to your own servers only. A trace id names no user and no device, but it
   links the requests made from one screen.
-- Call it from any thread, before `start` too. It sends nothing and stores nothing.
+- Call it from any thread, before `start` too, and in your app's unit tests on the JVM, without
+  Robolectric. It sends nothing and stores nothing.
 
 ## How it works
 
@@ -467,7 +471,7 @@ your behalf as a service provider, which Google doesn't count as sharing.
 Declare whatever you put in `setMetadata` as well. The SDK creates no device or advertising
 identifier: its session id is random, and new each time the app starts and after `reset()`. Its
 trace ids are random too, new for each screen the user visits and after `reset()`, and kept on the
-device only in a report that waits to be sent.
+device only in a report that waits to be sent and in the saved state of a reporter left open.
 
 Secure (`FLAG_SECURE`) screens are skipped. Failed requests you record
 with `recordFailedRequest` are cut down to method, `scheme://host/path` and status: the query
@@ -492,8 +496,8 @@ It deletes every report still queued on the device, attachments included: they a
 and the listener is not called for them. Files a closed reporter left staged go too. It also
 clears the identity set with `setUser` / `setUserEmail`, the custom metadata, the breadcrumb
 trail and the failed requests you recorded, and starts a new session id and a new
-[trace](#traces), so reports and requests from before and after can't be linked by them. The screen
-that is showing keeps the name you gave it.
+[trace](#traces), so reports and requests from before and after can't be linked by them. A reporter
+that is open sends its report with no trace. The screen that is showing keeps the name you gave it.
 The SDK stays started with the same key, endpoint, environment and options, so set any app-wide
 metadata again afterwards. A report whose upload is already under way may still arrive. If you
 call `reset` before `start`, the queue is deleted when `start` is next called.

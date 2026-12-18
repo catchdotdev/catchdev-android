@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import java.lang.ref.WeakReference
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -47,7 +48,14 @@ object CatchDev {
     private const val CAPTURE_WATCHDOG_MS = 8_000L
 
     private val lock = Any()
-    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Made when it is first used, not as this object loads, and so is the hint's. An app's unit
+     * tests run on the plain JVM, where every method of Android's throws, and [traceparent] must
+     * work there: the README adds it in an OkHttp interceptor, which those tests run.
+     * `TraceparentWithoutAndroidTest` holds this.
+     */
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val client = FeedbackClient()
     private val uploader = AttachmentUploader()
 
@@ -77,6 +85,14 @@ object CatchDev {
 
     /** [reset] came before the first [start], when there was no context to find the queue with. */
     private var purgeOnStart = false
+
+    /**
+     * How many times [reset] has run in this process, and a name for the process. A reporter
+     * takes both with the trace it opens in ([ReporterTrace]): a reset since then takes that trace
+     * away from its report ([stillHolds]). Only a test makes another process.
+     */
+    private var resets = 0
+    private var process = UUID.randomUUID().toString()
 
     private var appContext: Context? = null
     private var configuration: Configuration? = null
@@ -154,7 +170,7 @@ object CatchDev {
 
     /** The trace that was current as the reporter about to open was asked for: taken with its screen's name. */
     @Volatile
-    private var pendingTraceId: String? = null
+    private var pendingTrace: ReporterTrace? = null
 
     // ---- Public API ----
 
@@ -255,7 +271,8 @@ object CatchDev {
      * - Clears the identity set with [setUser] / [setUserEmail], the custom metadata, the
      *   breadcrumb trail and the recorded failed requests.
      * - Starts a new session id and a new trace ([traceparent]), so reports and requests from
-     *   before and after can't be linked by them.
+     *   before and after can't be linked by them. A reporter that is open sends its report with
+     *   no trace.
      *
      * The SDK stays started: the key, the endpoint, the environment and the options are kept.
      * The files are deleted before this returns. Called before [start], it clears what is in
@@ -268,6 +285,8 @@ object CatchDev {
             user = null
             metadata = emptyMap()
             screens.clearTrail()
+            // The trace an open reporter was opened in no longer goes with its report.
+            resets++
             // Under the lock submit() snapshots the user with, so a report has the old user and
             // the old session, or the new session and no user.
             SessionInfo.rotate()
@@ -454,7 +473,7 @@ object CatchDev {
      * - The trace is the screen's. Each visit that the trail of breadcrumbs records starts one: a
      *   new screen, or a new name given with [setScreen]. Coming back from the background, a
      *   rotation and the reporter start none. A report carries the trace of the screen it was
-     *   written on, and [reset] starts a new one.
+     *   written on, and [reset] starts a new one: a reporter open across it sends no trace.
      * - Each call has a new span id: call it once for each request.
      * - With [sampled] `false` the value ends in `00` instead of `01`. A server that follows its
      *   caller's choice, as OpenTelemetry's default sampler does, then records nothing of that
@@ -548,7 +567,7 @@ object CatchDev {
                     pendingScreenName = screens.nameOf(from)
                     // With the name and the screenshot: a report sent later, from the queue,
                     // still names the trace of the screen it was written on.
-                    pendingTraceId = screens.traceId
+                    pendingTrace = traceForReporter()
                     captureAndLaunch(from, present)
                 }
             }
@@ -606,10 +625,26 @@ object CatchDev {
         return name
     }
 
-    internal fun consumePendingTraceId(): String? {
-        val trace = pendingTraceId
-        pendingTraceId = null
+    internal fun consumePendingTrace(): ReporterTrace? {
+        val trace = pendingTrace
+        pendingTrace = null
         return trace
+    }
+
+    /**
+     * The trace of the screen that shows now, for a reporter that opens on it. Taken under the
+     * lock [reset] holds, so a reset comes before both the trace and the count, or after both.
+     */
+    internal fun traceForReporter(): ReporterTrace =
+        synchronized(lock) { ReporterTrace(screens.traceId, process, resets) }
+
+    /**
+     * Whether [trace] still goes with a report: there was no [reset] since it was taken. One taken
+     * in a process that has ended came before every reset of this one, so it goes while this one
+     * has had none. A reset in that process after the reporter saved its state is not known here.
+     */
+    internal fun stillHolds(trace: ReporterTrace): Boolean = synchronized(lock) {
+        if (trace.process == process) trace.resets == resets else resets == 0
     }
 
     /** Test-only: seed a screenshot so the reporter shows an attachment without a live capture. */
@@ -646,7 +681,7 @@ object CatchDev {
         contactEmail: String? = null,
         attachments: List<PendingBlob> = emptyList(),
         screenName: String? = null,
-        traceId: String? = null,
+        trace: ReporterTrace? = null,
         excluded: Set<DiagnosticId> = emptySet(),
         reportId: String? = null,
         callback: (OutboxDelivery.Outcome) -> Unit,
@@ -657,6 +692,7 @@ object CatchDev {
         val snapshotEnv: String?
         val snapshotBreadcrumbs: List<Breadcrumb>
         val snapshotSession: String
+        val snapshotTraceId: String?
         val captureOn: Boolean
         synchronized(lock) {
             config = configuration
@@ -665,6 +701,8 @@ object CatchDev {
             snapshotEnv = environment
             snapshotBreadcrumbs = screens.trail()
             snapshotSession = SessionInfo.sessionId // with the user: reset() rotates it under this lock
+            // The same: a reporter opened before a reset sends no trace from before it.
+            snapshotTraceId = trace?.takeIf(::stillHolds)?.traceId
             captureOn = networkCaptureEnabled
         }
         val context = appContext
@@ -689,7 +727,7 @@ object CatchDev {
                 this.attachments = emptyList()
                 this.screenName = screenName
                 // The reporter's, from when it was opened: never the trace current now.
-                this.traceId = traceId
+                this.traceId = snapshotTraceId
                 this.platform = DeviceContext.PLATFORM
                 this.appVersion = DeviceContext.appVersion(context)
                 this.appBuild = DeviceContext.appBuild(context)
@@ -701,7 +739,12 @@ object CatchDev {
                 this.sessionId = snapshotSession
                 this.breadcrumbs = snapshotBreadcrumbs
                 if (captureOn) this.failedRequests = CatchDevNetworkCapture.snapshot()
-                if (DiagnosticId.SCREEN in excluded) this.screenName = null
+                if (DiagnosticId.SCREEN in excluded) {
+                    this.screenName = null
+                    // It leads to the server's errors from that visit: it says as much about
+                    // where the user was as the screen's name. The breadcrumbs keep theirs.
+                    this.traceId = null
+                }
                 if (DiagnosticId.USER in excluded) this.userId = null
                 if (DiagnosticId.BREADCRUMBS in excluded) this.breadcrumbs = emptyList()
                 if (DiagnosticId.NETWORK in excluded) this.failedRequests = emptyList()
@@ -818,6 +861,9 @@ object CatchDev {
         purgeOnStart = false
         startedActivities = 0
         remakingActivities = false
+        // As in a new process: a reporter's saved state comes from the one that ended.
+        process = UUID.randomUUID().toString()
+        resets = 0
         screens.forgetForTesting()
         shakeHint.forgetForTesting()
     }

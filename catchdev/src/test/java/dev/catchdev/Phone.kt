@@ -52,6 +52,9 @@ class Phone : ExternalResource() {
 
     private val front get() = opened.last().controller
 
+    /** The reporter that [report] has open. Android can make it again meanwhile. */
+    private var openReporter: ActivityController<ReporterActivity>? = null
+
     override fun before() {
         server = MockWebServer().apply { start() }
         // What the test before left under way on the hint's threads is over before this one starts:
@@ -189,11 +192,13 @@ class Phone : ExternalResource() {
         CatchDev.presentReporter()
         idle()
         val launch = shadowOf(host.get()).nextStartedActivity ?: throw AssertionError("the reporter didn't open")
-        val reporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
+        openReporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
         host.windowFocusChanged(false).pause()
-        reporter.setup()
+        openReporter!!.setup()
         host.stop().saveInstanceState(Bundle())
         whileOpen()
+        val reporter = openReporter!! // the one Android made again, if it did
+        openReporter = null
 
         val window = reporter.get().window.decorView
         window.findViewWithTag<EditText>("catchdev.reporter.message").setText("From here")
@@ -216,6 +221,29 @@ class Phone : ExternalResource() {
             traceId = field(body, "traceId")
             trailTraces = visits.map { if (it.has("traceId")) it.getString("traceId") else null }
         }
+    }
+
+    /**
+     * In [report]'s `whileOpen`: the phone turns, in an app that doesn't handle the turn itself.
+     * Android makes the reporter again, from the state it saved.
+     */
+    fun rotateTheReporter() {
+        checkNotNull(openReporter) { "no reporter is open" }.recreate()
+    }
+
+    /**
+     * In [report]'s `whileOpen`: the user leaves the app with the reporter open, and Android ends
+     * the app's process. When the user comes back, a new process starts the SDK, runs [meanwhile],
+     * and Android makes the reporter again, from the state it saved.
+     */
+    fun loseTheProcessUnderTheReporter(meanwhile: () -> Unit = {}) {
+        val old = checkNotNull(openReporter) { "no reporter is open" }
+        val state = Bundle()
+        old.pause().stop().saveInstanceState(state).destroy()
+        CatchDev.stopForTesting()
+        startSdk()
+        meanwhile()
+        openReporter = Robolectric.buildActivity(ReporterActivity::class.java, old.get().intent).setup(state)
     }
 
     /**

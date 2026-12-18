@@ -102,8 +102,12 @@ class ReporterActivity : Activity() {
     private val excluded = mutableSetOf<DiagnosticId>()
     private var screenName: String? = null
 
-    /** The trace that was current when this reporter was asked for, taken with [screenName]. */
-    private var traceId: String? = null
+    /**
+     * The trace that was current when this reporter was asked for, taken with [screenName]. Kept
+     * in the saved state, so the reporter that Android makes again sends it too. A [CatchDev.reset]
+     * since takes it away.
+     */
+    private var trace: ReporterTrace? = null
     private val reportId = java.util.UUID.randomUUID().toString()
     private var originalScreenshot: Bitmap? = null
 
@@ -163,7 +167,10 @@ class ReporterActivity : Activity() {
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenshotMissing = CatchDev.consumeScreenshotFailed()
         screenName = CatchDev.consumePendingScreenName()
-        traceId = CatchDev.consumePendingTraceId()
+        val asked = CatchDev.consumePendingTrace()
+        // Made again from its saved state, after a rotation the app doesn't handle or in a new
+        // process: the trace it was opened in is there, and nothing is waiting for it.
+        trace = if (savedInstanceState == null) asked else ReporterTrace.from(savedInstanceState)
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
         // Before the screen is built, which shows the note when there is no screenshot: a capture
@@ -180,6 +187,12 @@ class ReporterActivity : Activity() {
 
         refreshAttachments()
         refreshForTab()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Not a trace a reset has taken away: a new process would not know of that reset.
+        trace?.takeIf(CatchDev::stillHolds)?.saveTo(outState)
     }
 
     override fun onBackPressed() = leave()
@@ -1000,7 +1013,7 @@ class ReporterActivity : Activity() {
         val chosenArea = area
         val excludedSnapshot = excluded.toSet()
         val name = screenName
-        val trace = traceId
+        val openedIn = trace
         val id = reportId
 
         // CatchDev keeps the callback below until the delivery ends, minutes after the user may
@@ -1011,7 +1024,7 @@ class ReporterActivity : Activity() {
         sendExecutor.execute {
             val saved = CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
-                contactEmail = contact, attachments = blobs, screenName = name, traceId = trace,
+                contactEmail = contact, attachments = blobs, screenName = name, trace = openedIn,
                 excluded = excludedSnapshot, reportId = id,
             ) { outcome -> screen.get()?.showSendOutcome(outcome) }
             if (saved) screen.get()?.let { it.runOnUiThread { it.offerToLeaveWhileSending() } }
