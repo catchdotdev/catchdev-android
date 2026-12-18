@@ -224,25 +224,28 @@ class Phone : ExternalResource() {
     }
 
     /**
-     * In [report]'s `whileOpen`: the phone turns, in an app that doesn't handle the turn itself.
-     * Android makes the reporter again, from the state it saved.
+     * In [report]'s `whileOpen`: Android makes the reporter again in the same process, from the
+     * state it saved, as it does with Don't keep activities on, or after a configuration change
+     * the reporter doesn't handle itself. (It handles a rotation: that keeps the same reporter.)
      */
-    fun rotateTheReporter() {
+    fun rebuildTheReporter() {
         checkNotNull(openReporter) { "no reporter is open" }.recreate()
     }
 
     /**
-     * In [report]'s `whileOpen`: the user leaves the app with the reporter open, and Android ends
-     * the app's process. When the user comes back, a new process starts the SDK, runs [meanwhile],
-     * and Android makes the reporter again, from the state it saved.
+     * In [report]'s `whileOpen`: the user leaves the app with the reporter open, and the reporter
+     * saves its state. [beforeItEnds] runs then, in the background, and Android ends the app's
+     * process. When the user comes back, a new process starts the SDK, and Android makes the
+     * reporter again, from the state it saved.
      */
-    fun loseTheProcessUnderTheReporter(meanwhile: () -> Unit = {}) {
+    fun loseTheProcessUnderTheReporter(beforeItEnds: () -> Unit = {}) {
         val old = checkNotNull(openReporter) { "no reporter is open" }
         val state = Bundle()
-        old.pause().stop().saveInstanceState(state).destroy()
+        old.pause().stop().saveInstanceState(state)
+        beforeItEnds()
+        old.destroy()
         CatchDev.stopForTesting()
         startSdk()
-        meanwhile()
         openReporter = Robolectric.buildActivity(ReporterActivity::class.java, old.get().intent).setup(state)
     }
 

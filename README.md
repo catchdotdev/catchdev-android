@@ -348,9 +348,11 @@ errors in the same trace.
 - A new trace starts when the trail of screens records a visit: another screen, or a new name
   given with `setScreen`. Coming back from the background, a rotation and the reporter start none.
   `reset()` starts one too.
-- A report carries the trace the reporter was opened in, also when Android makes the reporter
-  again after a rotation or in a new process. A reporter that is open when you call `reset()` sends
-  its report with no trace.
+- A report carries the trace the reporter was opened in. A reporter that is open when you call
+  `reset()` sends its report with no trace. So does a reporter that Android makes again after the
+  app's process ended in the background: a `reset()` in that process can't be known. One that
+  Android makes again in the same process, with Don't keep activities on or after a configuration
+  change it doesn't handle itself, keeps its trace.
 - Each call has a new span id, in the trace of the screen that is showing.
 - `CatchDev.traceparent(sampled = false)` (in Java, `CatchDev.traceparent(false)`) ends in `00`
   instead of `01`. A server that follows its caller's choice, as OpenTelemetry's default sampler

@@ -157,7 +157,8 @@ class TraceTest {
 
     /**
      * It goes with a report, never with what Android keeps of the app's screens: a new process
-     * starts a trace of its own. (The reporter keeps the one it was opened in: see below.)
+     * starts a trace of its own. (The reporter keeps the one it was opened in, for a reporter
+     * that Android makes again in the same process: see below.)
      */
     @Test
     fun theTraceIsNotInTheStateAScreenSaves() {
@@ -250,53 +251,66 @@ class TraceTest {
         assertEquals(next, phone.report().traceId)
     }
 
-    /** A reporter that Android makes again after a rotation the app doesn't handle sends the trace it was opened in. */
-    @Test
-    fun aTurnedReporterSendsTheTraceItWasOpenedIn() {
-        phone.startSdk()
-        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
-        val cart = trace()
-
-        assertEquals(cart, phone.report(whileOpen = phone::rotateTheReporter).traceId)
-    }
-
     /**
-     * A reporter that Android makes again after the app's process ended in the background sends
-     * the trace it was opened in. Also when that process had reset before: a count of resets is
-     * its own process's.
+     * Android makes the reporter again in the same process, with Don't keep activities on or after
+     * a configuration change it doesn't handle itself. The report names the screen, and carries the
+     * trace, that the reporter was opened on.
      */
     @Test
-    fun aReporterInANewProcessSendsTheTraceItWasOpenedIn() {
-        CatchDev.reset() // a user signed out before this one signed in
+    fun aReporterRebuiltInTheSameProcessKeepsItsScreenAndTrace() {
         phone.startSdk()
         phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
         val cart = trace()
 
-        assertEquals(cart, phone.report(whileOpen = { phone.loseTheProcessUnderTheReporter() }).traceId)
+        val report = phone.report(whileOpen = phone::rebuildTheReporter)
+        assertEquals("Cart", report.screen)
+        assertEquals(cart, report.traceId)
     }
 
-    /** A reset takes the trace away from a reporter that Android makes again, before or after the new process starts. */
+    /** A reset before Android makes the reporter again takes its trace away. The screen keeps its name. */
     @Test
-    fun aResetTakesTheTraceFromAReporterAndroidMakesAgain() {
+    fun aReporterRebuiltAfterAResetSendsNoTrace() {
         phone.startSdk()
         phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
 
-        val turned = phone.report(whileOpen = {
+        val report = phone.report(whileOpen = {
             CatchDev.reset()
-            phone.rotateTheReporter()
+            phone.rebuildTheReporter()
         })
-        assertNull("reset, then turned", turned.traceId)
+        assertEquals("Account", report.screen)
+        assertNull(report.traceId)
+    }
 
-        val inANewProcess = phone.report(whileOpen = {
-            CatchDev.reset()
-            phone.loseTheProcessUnderTheReporter()
-        })
-        assertNull("reset, then the process ended", inANewProcess.traceId)
+    /**
+     * Android makes the reporter again in a new process, after the app's process ended in the
+     * background. The report names the screen it was opened on, and goes without a trace: a reset
+     * in the process that ended can't be known.
+     */
+    @Test
+    fun aReporterInANewProcessNamesItsScreenAndSendsNoTrace() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
 
-        val resetThere = phone.report(whileOpen = {
-            phone.loseTheProcessUnderTheReporter(meanwhile = { CatchDev.reset() })
+        val report = phone.report(whileOpen = { phone.loseTheProcessUnderTheReporter() })
+        assertEquals("Cart", report.screen)
+        assertNull(report.traceId)
+    }
+
+    /**
+     * The user leaves the app with the reporter open, the app signs them out in the background,
+     * and Android ends the process. The report sent from the new process is not linked to the
+     * requests of the user before.
+     */
+    @Test
+    fun aResetAfterTheReporterSavedItsStateTakesTheTraceAway() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+
+        val report = phone.report(whileOpen = {
+            phone.loseTheProcessUnderTheReporter(beforeItEnds = { CatchDev.reset() })
         })
-        assertNull("the process ended, and the new one reset", resetThere.traceId)
+        assertEquals("Account", report.screen)
+        assertNull(report.traceId)
     }
 
     // MARK: - Any thread

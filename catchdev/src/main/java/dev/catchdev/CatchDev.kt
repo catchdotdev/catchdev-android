@@ -88,8 +88,9 @@ object CatchDev {
 
     /**
      * How many times [reset] has run in this process, and a name for the process. A reporter
-     * takes both with the trace it opens in ([ReporterTrace]): a reset since then takes that trace
-     * away from its report ([stillHolds]). Only a test makes another process.
+     * takes both with the trace it opens in ([ReporterTrace]): a reset since then, or a new
+     * process, takes that trace away from its report ([stillHolds]). A new process draws a new
+     * name; in one process, only a test does.
      */
     private var resets = 0
     private var process = UUID.randomUUID().toString()
@@ -639,12 +640,12 @@ object CatchDev {
         synchronized(lock) { ReporterTrace(screens.traceId, process, resets) }
 
     /**
-     * Whether [trace] still goes with a report: there was no [reset] since it was taken. One taken
-     * in a process that has ended came before every reset of this one, so it goes while this one
-     * has had none. A reset in that process after the reporter saved its state is not known here.
+     * Whether [trace] still goes with a report: it was taken in this process, and there was no
+     * [reset] since. One taken in a process that has ended never goes: a reset in that process,
+     * after the reporter saved its state, can't be known here, so its report goes without a trace.
      */
     internal fun stillHolds(trace: ReporterTrace): Boolean = synchronized(lock) {
-        if (trace.process == process) trace.resets == resets else resets == 0
+        trace.process == process && trace.resets == resets
     }
 
     /** Test-only: seed a screenshot so the reporter shows an attachment without a live capture. */

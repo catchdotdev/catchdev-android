@@ -100,12 +100,14 @@ class ReporterActivity : Activity() {
     private var pendingFileReads = 0
 
     private val excluded = mutableSetOf<DiagnosticId>()
+
+    /** The screen this reporter was opened on. Kept in the saved state: the reporter that Android makes again names it too. */
     private var screenName: String? = null
 
     /**
      * The trace that was current when this reporter was asked for, taken with [screenName]. Kept
-     * in the saved state, so the reporter that Android makes again sends it too. A [CatchDev.reset]
-     * since takes it away.
+     * in the saved state, so the reporter that Android makes again in the same process sends it
+     * too. A [CatchDev.reset] since takes it away, and so does a new process ([CatchDev.stillHolds]).
      */
     private var trace: ReporterTrace? = null
     private val reportId = java.util.UUID.randomUUID().toString()
@@ -166,11 +168,18 @@ class ReporterActivity : Activity() {
         AttachmentStaging.opened(reportId)
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenshotMissing = CatchDev.consumeScreenshotFailed()
-        screenName = CatchDev.consumePendingScreenName()
+        val askedFrom = CatchDev.consumePendingScreenName()
         val asked = CatchDev.consumePendingTrace()
-        // Made again from its saved state, after a rotation the app doesn't handle or in a new
-        // process: the trace it was opened in is there, and nothing is waiting for it.
-        trace = if (savedInstanceState == null) asked else ReporterTrace.from(savedInstanceState)
+        if (savedInstanceState == null) {
+            screenName = askedFrom
+            trace = asked
+        } else {
+            // Made again from its saved state, where the screen and the trace it was opened on
+            // are, and nothing is waiting for it: after the app's process ended in the background,
+            // with Don't keep activities on, or after a configuration change it doesn't handle.
+            screenName = savedInstanceState.getString(SCREEN_NAME)
+            trace = ReporterTrace.from(savedInstanceState)
+        }
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
         // Before the screen is built, which shows the note when there is no screenshot: a capture
@@ -191,8 +200,9 @@ class ReporterActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        // Not a trace a reset has taken away: a new process would not know of that reset.
-        trace?.takeIf(CatchDev::stillHolds)?.saveTo(outState)
+        outState.putString(SCREEN_NAME, screenName)
+        // Whether it still goes with the report is decided when the report is sent.
+        trace?.saveTo(outState)
     }
 
     override fun onBackPressed() = leave()
@@ -1445,6 +1455,7 @@ class ReporterActivity : Activity() {
     private companion object {
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+        const val SCREEN_NAME = "dev.catchdev.reporter.screenName"
         const val OVERLAY_TAG = "catchdev.reporter.overlay"
         const val SENDING_HINT_TAG = "catchdev.reporter.sending.hint"
         const val SENDING_CLOSE_TAG = "catchdev.reporter.sending.close"

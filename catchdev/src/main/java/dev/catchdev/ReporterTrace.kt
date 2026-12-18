@@ -8,12 +8,13 @@ import android.os.Bundle
  *
  * - [CatchDev.reset] takes it away ([CatchDev.stillHolds]): a report sent after a sign-out must
  *   not be linked to the requests of the user before.
- * - The reporter keeps it in its saved state, so the reporter that Android makes again, after a
- *   rotation the app doesn't handle or in a new process, sends it too.
+ * - The reporter keeps it in its saved state. The reporter that Android makes again in the same
+ *   process sends it too, unless there was a reset since. One that Android makes again in a new
+ *   process sends no trace: a reset in the process that ended can't be known.
  */
 internal class ReporterTrace(
     val traceId: String,
-    /** The process it was taken in. A saved state can come from one that has ended. */
+    /** The process it was taken in. A saved state can come from one that has ended, whose trace never goes. */
     val process: String,
     /** How many times [CatchDev.reset] had run in that process by then. */
     val resets: Int,
