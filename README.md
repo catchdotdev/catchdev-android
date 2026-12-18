@@ -355,9 +355,10 @@ errors in the same trace.
   that, in `onCreate` and `onStart`, carry the trace of the screen before it. A report's trail
   carries that screen's trace too, so Catch still links the report to your server's errors from
   those requests. The first screen after `start` or `reset()` has no screen before it: its trace
-  starts as its activity is made, in `super.onCreate()`, and its visit keeps it. So the requests
-  of its `onCreate` and `onStart` carry its own trace, and what your app did before it, such as
-  work in a process that Android started for a push message, is in another trace.
+  starts as its activity is made, in `super.onCreate()`, or at `start` when you call it after
+  that, and its visit keeps it. So the requests of its `onCreate` and `onStart` carry its own
+  trace, and what your app did before it, such as work in a process that Android started for a
+  push message, is in another trace.
 - A report carries the trace the reporter was opened in. A reporter that is open when you call
   `reset()` sends its report with no trace. So does a reporter that Android makes again after the
   app's process ended in the background: a `reset()` in that process can't be known. One that

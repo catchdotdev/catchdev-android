@@ -88,15 +88,46 @@ class TraceTest {
         assertTrue(loaded, Regex("00-[0-9a-f]{32}-[0-9a-f]{16}-01").matches(loaded))
 
         phone.startSdk()
-        assertEquals(trace(loaded), trace())
+        val started = trace()
+        assertNotEquals("start begins one, with no screen yet", trace(loaded), started)
         var asItWasMade: String? = null
         phone.open(MainActivity::class) { asItWasMade = trace() }
-        assertNotEquals("the screen's own, not the work before it", trace(loaded), asItWasMade)
+        assertNotEquals("the screen's own, not the work before it", started, asItWasMade)
+        assertNotEquals(trace(loaded), asItWasMade)
         assertEquals("its visit keeps the one its requests carried", asItWasMade, trace())
 
         phone.open(ProductActivity::class)
         assertNotEquals("the next starts one", asItWasMade, trace())
         assertEquals(listOf(asItWasMade, trace()), phone.report().trailTraces)
+    }
+
+    /**
+     * An app may start the SDK in its first activity's `onCreate`, after `super.onCreate()`: Android
+     * has told the SDK's callbacks that the activity was made before they were registered. The
+     * trace `start` begins is that screen's own: its requests after `start` carry it, its visit
+     * keeps it, and a push message's request before it is in another.
+     */
+    @Test
+    fun aScreenThatStartsTheSdkInItsOnCreateHasATraceOfItsOwn() {
+        val pushMessage = CatchDev.traceparent()
+        var asItWasMade: String? = null
+        phone.open(MainActivity::class) {
+            phone.startSdk(this)
+            asItWasMade = trace()
+        }
+        assertNotEquals(trace(pushMessage), asItWasMade)
+        assertEquals("its visit keeps it", asItWasMade, trace())
+        assertEquals(listOf(asItWasMade), phone.report().trailTraces)
+    }
+
+    /** A second `start`, with screens visited, starts no trace: the screen showing keeps its own. */
+    @Test
+    fun startingAgainWithAScreenShowingKeepsItsTrace() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        val cart = trace()
+        phone.startSdk(key = "ck_other_key")
+        assertEquals(cart, trace())
     }
 
     // MARK: - When it changes

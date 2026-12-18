@@ -46,12 +46,12 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     /**
      * The trace of the visit the user is on, which its breadcrumb carries and
      * [CatchDev.traceparent] hands out until the next. There is one from the moment the SDK is
-     * loaded, and [clearTrail] starts another. While the trail is empty, each of the app's
-     * activities that is made starts one, which the first visit the trail takes keeps: the
-     * requests its activity made before it was resumed carried it, and the work the app did
-     * before (in a process Android started for a push message, say) is left out. Each visit after
-     * the first starts one. A visit the trail doesn't take starts none. Read without the lock, from
-     * any thread. Never written to disk, so a new process starts a trace of its own.
+     * loaded, and [clearTrail] starts another. While the trail is empty, [started] starts one, and
+     * so does each of the app's activities that is made: the first visit the trail takes keeps the
+     * last, since the requests its activity made before it was resumed carried it, and the work the
+     * app did before (in a process Android started for a push message, say) is left out. Each
+     * visit after the first starts one. A visit the trail doesn't take starts none. Read without
+     * the lock, from any thread. Never written to disk, so a new process starts a trace of its own.
      */
     @Volatile
     var traceId: String = TraceIds.traceId()
@@ -82,6 +82,16 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     /** The last [CAPACITY] screens visited, oldest first. */
     @Synchronized
     fun trail(): List<Breadcrumb> = trail.map { it.breadcrumb }
+
+    /**
+     * [CatchDev.start] was called. With no visit yet, a trace starts: an app that calls it in its
+     * first activity's `onCreate`, after `super.onCreate()`, has made that activity before these
+     * callbacks were registered, and the requests that follow are that screen's own.
+     */
+    @Synchronized
+    fun started() {
+        if (trail.isEmpty()) traceId = TraceIds.traceId()
+    }
 
     /** The screens keep their names. A new trace starts: no request from now on shares one with a visit before. */
     @Synchronized

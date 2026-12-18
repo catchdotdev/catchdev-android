@@ -219,6 +219,7 @@ object CatchDev {
             )
             return
         }
+        screens.started()
         if (application != null) {
             install(application)
         } else {
@@ -475,9 +476,10 @@ object CatchDev {
      *   new screen, or a new name given with [setScreen]. It is recorded when the activity is
      *   resumed, so a screen's requests in `onCreate` and `onStart` carry the trace of the screen
      *   before it, except the first screen after [start] or [reset]: its trace starts as its
-     *   activity is made, and its visit keeps it. Coming back from the background, a rotation and
-     *   the reporter start none. A report carries the trace of the screen it was written on, and
-     *   [reset] starts a new one: a reporter open across it sends no trace.
+     *   activity is made, or at [start] when that comes later in its `onCreate`, and its visit
+     *   keeps it. Coming back from the background, a rotation and the reporter start none. A
+     *   report carries the trace of the screen it was written on, and [reset] starts a new one: a
+     *   reporter open across it sends no trace.
      * - Each call has a new span id: call it once for each request.
      * - With [sampled] `false` the value ends in `00` instead of `01`. A server that follows its
      *   caller's choice, as OpenTelemetry's default sampler does, then records nothing of that
