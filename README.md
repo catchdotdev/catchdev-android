@@ -323,15 +323,20 @@ your servers, and Catch's dashboard links the report to the errors your servers 
 screen showed.
 
 `CatchDev.traceparent()` returns the value of a `traceparent` header,
-`00-<trace id>-<span id>-01`. Call it for each request. With OkHttp, add it in an interceptor:
+`00-<trace id>-<span id>-01`. Call it for each request to your own servers. With OkHttp, add it in
+an interceptor:
 
 ```kotlin
 val client = OkHttpClient.Builder()
     .addInterceptor { chain ->
-        val request = chain.request().newBuilder()
-            .header("traceparent", CatchDev.traceparent())
-            .build()
-        chain.proceed(request)
+        val request = chain.request()
+        // Your servers only: not a CDN, an analytics service or a payment provider.
+        val traced = if (request.url.host == "api.example.com") {
+            request.newBuilder().header("traceparent", CatchDev.traceparent()).build()
+        } else {
+            request
+        }
+        chain.proceed(traced)
     }
     .build()
 ```
@@ -350,13 +355,15 @@ errors in the same trace.
   the next bullet says. `reset()` starts one too. The trail is empty after `reset()` and when
   Android starts the app's process again, so the next screen that shows is a new visit, even the
   same screen coming back from the background. Otherwise, coming back from the background, a
-  rotation and the reporter start none.
+  rotation and the reporter start none. With `isAutomaticBreadcrumbsEnabled = false`, only the
+  screens you name start a trace: until you name the first, your app's screens share the trace
+  that `start` or `reset()` began.
 - The trail records a visit when its activity is resumed. So the requests an activity makes before
   that, in `onCreate` and `onStart`, carry the trace of the screen before it. A report's trail
   carries that screen's trace too, so Catch still links the report to your server's errors from
   those requests. The first screen after `start` or `reset()` has no screen before it: its trace
-  starts as its activity is made, in `super.onCreate()`, or at `start` when you call it after
-  that, and its visit keeps it. So the requests of its `onCreate` and `onStart` carry its own
+  starts as its activity is made, in `super.onCreate()`, or at your first call to `start` when it
+  comes after that, and its visit keeps it. So the requests of its `onCreate` and `onStart` carry its own
   trace, and what your app did before it, such as work in a process that Android started for a
   push message, is in another trace.
 - A report carries the trace the reporter was opened in. A reporter that is open when you call
@@ -364,7 +371,8 @@ errors in the same trace.
   app's process ended in the background: a `reset()` in that process can't be known. One that
   Android makes again in the same process, with Don't keep activities on or after a configuration
   change it doesn't handle itself, keeps its trace.
-- Each call has a new span id, in the trace of the screen that is showing.
+- Each call has a new span id, in the trace of the screen that is showing. While your app is in
+  the background, it is the trace of the screen that showed last.
 - `CatchDev.traceparent(sampled = false)` (in Java, `CatchDev.traceparent(false)`) ends in `00`
   instead of `01`. A server that follows its caller's choice, as OpenTelemetry's default sampler
   does, then records nothing of that request.
@@ -411,6 +419,10 @@ on its own, straight to storage, and the report is posted last, naming the attac
            meta (JSON: your metadata, the breadcrumbs with their trace ids, the session id,
            failed requests)
 ```
+
+Catch keeps `meta` only while it is under 16 KB, and the breadcrumbs and failed requests can take
+about 13 KB of it. Keep what you pass to `setMetadata` under 3 KB: above that, a report can arrive
+without its metadata, breadcrumbs and failed requests.
 
 A retry mints fresh upload URLs for whatever hasn't uploaded yet and posts the report again
 under the same `reportId`.

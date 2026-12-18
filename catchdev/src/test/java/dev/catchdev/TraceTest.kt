@@ -120,6 +120,26 @@ class TraceTest {
         assertEquals(listOf(asItWasMade), phone.report().trailTraces)
     }
 
+    /**
+     * An app that starts the SDK in `Application.onCreate` may call `start` again in its first
+     * screen's `onCreate`, to switch keys say: the screen keeps the trace it was made with, which
+     * its requests before that call carried.
+     */
+    @Test
+    fun aSecondStartInTheFirstScreensOnCreateKeepsItsTrace() {
+        phone.startSdk()
+        var before: String? = null
+        var after: String? = null
+        phone.open(MainActivity::class) {
+            before = trace()
+            phone.startSdk(this, key = "ck_other_key")
+            after = trace()
+        }
+        assertEquals(before, after)
+        assertEquals("its visit keeps it", before, trace())
+        assertEquals(listOf(before), phone.report().trailTraces)
+    }
+
     /** A second `start`, with screens visited, starts no trace: the screen showing keeps its own. */
     @Test
     fun startingAgainWithAScreenShowingKeepsItsTrace() {
@@ -193,23 +213,28 @@ class TraceTest {
     }
 
     /**
-     * With automatic breadcrumbs off, each screen made before the first the trail takes has a
-     * trace of its own: the first named one keeps the trace of the activity it names, not the
-     * requests of the screens before it.
+     * With automatic breadcrumbs off, an activity is a screen only once the app names it, as in an
+     * app of one activity whose screens are fragments or Compose destinations. The activities made
+     * before the first named screen start no trace, made again or not: they share the one `start`
+     * began, and the first named visit keeps it. A report from the screen the user went back to
+     * carries the trace its own requests did.
      */
     @Test
-    fun withAutomaticBreadcrumbsOffEachScreenMadeBeforeTheFirstNamedOneHasItsOwnTrace() {
+    fun withAutomaticBreadcrumbsOffNoActivityStartsATraceUntilAScreenIsNamed() {
         CatchDev.isAutomaticBreadcrumbsEnabled = false
         phone.startSdk()
-        var splash: String? = null
-        phone.open(MainActivity::class) { splash = trace() }
+        val started = trace()
+        var main: String? = null
+        phone.open(MainActivity::class) { main = trace() }
         var product: String? = null
         phone.open(ProductActivity::class) { product = trace() }
-        assertNotEquals(splash, product)
+        phone.rotate()
+        phone.back()
+        assertEquals(listOf(started, started, started), listOf(main, product, trace()))
 
         CatchDev.setScreen("Cart")
-        assertEquals(product, trace())
-        assertEquals(listOf(product), phone.report().trailTraces)
+        assertEquals("the first named visit keeps it", started, trace())
+        assertEquals(listOf(started), phone.report().trailTraces)
     }
 
     @Test
@@ -243,6 +268,46 @@ class TraceTest {
         assertEquals(signedOut, trace())
         CatchDev.setScreen("Sign in")
         assertNotEquals(signedOut, trace())
+    }
+
+    /**
+     * A rotation after a reset starts no trace, and neither does an activity Android closed in the
+     * background and makes again: it is the same screen, and its first visit keeps the reset's
+     * trace, which its requests since the reset carried.
+     */
+    @Test
+    fun aScreenMadeAgainAfterAResetKeepsItsTrace() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Account") }
+        CatchDev.reset()
+        val signedOut = trace()
+        phone.rotate()
+        assertEquals(signedOut, trace())
+        assertEquals(listOf(signedOut), phone.report().trailTraces)
+
+        CatchDev.reset()
+        val again = trace()
+        phone.loseTheActivityAndComeBack {}
+        assertEquals(again, trace())
+    }
+
+    /**
+     * Android makes the screen again in a new process, after the old one ended in the background. It
+     * is the first screen of this process, and starts a trace of its own: the requests the process
+     * made before it showed, for a push message say, are in another.
+     */
+    @Test
+    fun aScreenMadeAgainInANewProcessStartsATraceOfItsOwn() {
+        phone.startSdk()
+        phone.open(MainActivity::class) { CatchDev.setScreen("Cart") }
+        var pushMessage: String? = null
+        phone.loseTheActivityAndComeBack {
+            CatchDev.stopForTesting()
+            phone.startSdk()
+            pushMessage = trace()
+        }
+        assertNotEquals(pushMessage, trace())
+        assertEquals(listOf(trace()), phone.report().trailTraces)
     }
 
     /** A screen made while the trail is empty, after a reset, has a trace from when it was made. */

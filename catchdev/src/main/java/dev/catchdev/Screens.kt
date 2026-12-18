@@ -46,16 +46,26 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     /**
      * The trace of the visit the user is on, which its breadcrumb carries and
      * [CatchDev.traceparent] hands out until the next. There is one from the moment the SDK is
-     * loaded, and [clearTrail] starts another. While the trail is empty, [started] starts one, and
-     * so does each of the app's activities that is made: the first visit the trail takes keeps the
-     * last, since the requests its activity made before it was resumed carried it, and the work the
-     * app did before (in a process Android started for a push message, say) is left out. Each
-     * visit after the first starts one. A visit the trail doesn't take starts none. Read without
-     * the lock, from any thread. Never written to disk, so a new process starts a trace of its own.
+     * loaded, and [clearTrail] starts another. While the trail is empty, the first [CatchDev.start]
+     * starts one ([started]), and so does each of the app's activities that is made: the first
+     * visit the trail takes keeps the last, since the requests its activity made before it was
+     * resumed carried it, and the work the app did before (in a process Android started for a push
+     * message, say) is left out. An activity Android makes again in place of one of this process
+     * (a rotation) starts none, and with [recordsUnnamed] off no activity does: an activity is then
+     * a screen only once the app names it. Each visit after the first starts one. A visit the trail
+     * doesn't take starts none. Read without the lock, from any thread. Never written to disk, so a
+     * new process starts a trace of its own.
      */
     @Volatile
     var traceId: String = TraceIds.traceId()
         private set
+
+    /**
+     * This process, as the state an activity saves names it. An activity made again from the state
+     * of one of this process is the same screen (a rotation); one made from the state of one whose
+     * process ended is the first screen of this one.
+     */
+    private var process = UUID.randomUUID().toString()
 
     /** Whether the trail also takes screens the app gave no name ([CatchDev.isAutomaticBreadcrumbsEnabled]). */
     @get:Synchronized
@@ -84,9 +94,12 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     fun trail(): List<Breadcrumb> = trail.map { it.breadcrumb }
 
     /**
-     * [CatchDev.start] was called. With no visit yet, a trace starts: an app that calls it in its
-     * first activity's `onCreate`, after `super.onCreate()`, has made that activity before these
-     * callbacks were registered, and the requests that follow are that screen's own.
+     * [CatchDev.start] hooked into the app: the first call, which registered these callbacks. With
+     * no visit yet, a trace starts. An app that calls it in its first activity's `onCreate`, after
+     * `super.onCreate()`, has made that activity before the callbacks were there, and the requests
+     * that follow are that screen's own. A later `start` starts none: one in that `onCreate`, when
+     * the app called it in `Application.onCreate` too, would take the screen's first requests out
+     * of its trace.
      */
     @Synchronized
     fun started() {
@@ -107,6 +120,7 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
         waitingName = null
         trail.clear()
         traceId = TraceIds.traceId()
+        process = UUID.randomUUID().toString()
     }
 
     /**
@@ -167,8 +181,12 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
             // A name it has already was given since the state was saved.
             if (screen.name == null) screen.name = savedInstanceState?.getString(NAME_KEY)
             // The first screen since the SDK started or was reset is being made: what it asks
-            // for from here on is in a trace of its own, which its visit keeps.
-            if (trail.isEmpty()) traceId = TraceIds.traceId()
+            // for from here on is in a trace of its own, which its visit keeps. Not one Android
+            // makes again in place of one of this process (a rotation): it is the same screen, and
+            // keeps the trace there is. Nor, with automatic breadcrumbs off, any activity: it is a
+            // screen only once the app names it.
+            val madeAgain = savedInstanceState?.getString(PROCESS_KEY) == process
+            if (trail.isEmpty() && recordsUnnamed && !madeAgain) traceId = TraceIds.traceId()
         }
 
     /** The user is coming back to it. Its `onNewIntent`, or a result it asked for, comes before it is resumed. */
@@ -193,6 +211,7 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
         on(activity) { screen ->
             outState.putString(ID_KEY, screen.id)
             outState.putString(NAME_KEY, screen.name)
+            outState.putString(PROCESS_KEY, process)
         }
 
     override fun onActivityStopped(activity: Activity) {}
@@ -203,8 +222,13 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
         private const val CAPACITY = 20
         private const val ID_KEY = "dev.catchdev.screen.id"
         private const val NAME_KEY = "dev.catchdev.screen.name"
+        private const val PROCESS_KEY = "dev.catchdev.screen.process"
 
-        /** Twenty of them still leave room for the app's own metadata in `meta`, which the backend drops whole above 16 KB. */
+        /**
+         * Twenty of them with their trace ids, and twenty failed requests, take up to about 13 KB
+         * of `meta`, which the backend drops whole above 16 KB: about 3 KB is left for the app's
+         * own metadata, as the README says.
+         */
         private const val MAX_NAME_LENGTH = 200
     }
 }

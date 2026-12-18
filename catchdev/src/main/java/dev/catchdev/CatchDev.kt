@@ -219,7 +219,6 @@ object CatchDev {
             )
             return
         }
-        screens.started()
         if (application != null) {
             install(application)
         } else {
@@ -456,8 +455,8 @@ object CatchDev {
      * Whether the SDK records the screens the user visits by itself (by activity), sent with each
      * report as its breadcrumbs. Defaults to `true`. Turn it off if screen titles can contain
      * personal data: the trail then holds only the screens you name with [setScreen], though each
-     * report still names the screen it was sent from. The same switch as iOS's
-     * `isAutomaticBreadcrumbsEnabled`.
+     * report still names the screen it was sent from, and only those screens start a trace
+     * ([traceparent]). The same switch as iOS's `isAutomaticBreadcrumbsEnabled`.
      */
     @JvmStatic
     var isAutomaticBreadcrumbsEnabled: Boolean
@@ -476,9 +475,10 @@ object CatchDev {
      *   new screen, or a new name given with [setScreen]. It is recorded when the activity is
      *   resumed, so a screen's requests in `onCreate` and `onStart` carry the trace of the screen
      *   before it, except the first screen after [start] or [reset]: its trace starts as its
-     *   activity is made, or at [start] when that comes later in its `onCreate`, and its visit
-     *   keeps it. Coming back from the background, a rotation and the reporter start none. A
-     *   report carries the trace of the screen it was written on, and [reset] starts a new one: a
+     *   activity is made, or at the first [start] when that comes later in its `onCreate`, and its
+     *   visit keeps it. Coming back from the background, a rotation and the reporter start none.
+     *   With [isAutomaticBreadcrumbsEnabled] off, only the screens you name start one. A report
+     *   carries the trace of the screen it was written on, and [reset] starts a new one: a
      *   reporter open across it sends no trace.
      * - Each call has a new span id: call it once for each request.
      * - With [sampled] `false` the value ends in `00` instead of `01`. A server that follows its
@@ -1024,6 +1024,7 @@ object CatchDev {
             if (installed) return
             installed = true
         }
+        screens.started()
         sensorManager = application.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         canFeelAShake =
             try {
