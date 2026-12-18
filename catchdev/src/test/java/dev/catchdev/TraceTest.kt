@@ -75,16 +75,26 @@ class TraceTest {
         assertEquals(1_000, headers.map { it.split("-")[2] }.toSet().size)
     }
 
-    /** A request the app makes before it starts the SDK, in `Application.onCreate`, has a trace too. */
+    /**
+     * A request the app makes before it starts the SDK, in `Application.onCreate`, has a trace too.
+     * The first screen makes its first requests before it is resumed, when the trail takes it:
+     * they carry that trace, and the screen keeps it, so a report from it is linked to them.
+     */
     @Test
-    fun thereIsATraceBeforeStartAndStartKeepsIt() {
+    fun thereIsATraceBeforeStartAndTheFirstScreenKeepsIt() {
         val loaded = CatchDev.traceparent()
         assertTrue(loaded, Regex("00-[0-9a-f]{32}-[0-9a-f]{16}-01").matches(loaded))
 
         phone.startSdk()
         assertEquals(trace(loaded), trace())
-        phone.open(MainActivity::class)
-        assertNotEquals("the first screen starts one", trace(loaded), trace())
+        var asItWasMade: String? = null
+        phone.open(MainActivity::class) { asItWasMade = trace() }
+        assertEquals("its requests before it showed", trace(loaded), asItWasMade)
+        assertEquals("the first screen keeps it", trace(loaded), trace())
+
+        phone.open(ProductActivity::class)
+        assertNotEquals("the next starts one", trace(loaded), trace())
+        assertEquals(trace(loaded), phone.report().trailTraces.first())
     }
 
     // MARK: - When it changes
@@ -135,12 +145,14 @@ class TraceTest {
     fun withAutomaticBreadcrumbsOffAScreenWithoutANameStartsNoTrace() {
         CatchDev.isAutomaticBreadcrumbsEnabled = false
         phone.startSdk()
-        val before = trace()
-        phone.open(MainActivity::class)
-        assertEquals("the trail didn't take it", before, trace())
+        phone.open(MainActivity::class) { CatchDev.setScreen("Home") }
+        val home = trace()
+        phone.open(ProductActivity::class)
+        assertEquals("the trail didn't take it", home, trace())
 
         CatchDev.setScreen("Cart")
-        assertNotEquals("it took this one", before, trace())
+        assertNotEquals("it took this one", home, trace())
+        assertEquals(listOf("Home", "Cart"), phone.report().trail)
     }
 
     @Test
@@ -152,7 +164,13 @@ class TraceTest {
         CatchDev.reset()
         val signedOut = trace()
         assertNotEquals(signedIn, signedOut)
-        assertEquals("until the trail takes a visit", signedOut, trace())
+        assertEquals(signedOut, trace())
+
+        // The first visit after it keeps it; the one after that starts another.
+        phone.open(ProductActivity::class)
+        assertEquals(signedOut, trace())
+        CatchDev.setScreen("Sign in")
+        assertNotEquals(signedOut, trace())
     }
 
     /**

@@ -350,6 +350,11 @@ errors in the same trace.
   Android starts the app's process again, so the next screen that shows is a new visit, even the
   same screen coming back from the background. Otherwise, coming back from the background, a
   rotation and the reporter start none.
+- The trail records a visit when its activity is resumed. So the requests an activity makes before
+  that, in `onCreate` and `onStart`, carry the trace of the screen before it. A report's trail
+  carries that screen's trace too, so Catch still links the report to your server's errors from
+  those requests. The first visit after `start` or `reset()` has no screen before it, so it starts
+  no trace: it keeps the one there was, which those requests carried.
 - A report carries the trace the reporter was opened in. A reporter that is open when you call
   `reset()` sends its report with no trace. So does a reporter that Android makes again after the
   app's process ended in the background: a `reset()` in that process can't be known. One that

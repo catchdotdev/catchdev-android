@@ -44,11 +44,12 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
     private val trail = ArrayDeque<Visit>()
 
     /**
-     * The trace of the visit the user is on: each visit the trail takes starts one, which its
-     * breadcrumb carries and [CatchDev.traceparent] hands out until the next. A visit the trail
-     * doesn't take starts none. There is one from the moment the SDK is loaded, and [clearTrail]
-     * starts another. Read without the lock, from any thread. Never written to disk, so a new
-     * process starts a trace of its own.
+     * The trace of the visit the user is on, which its breadcrumb carries and
+     * [CatchDev.traceparent] hands out until the next. There is one from the moment the SDK is
+     * loaded, and [clearTrail] starts another: the first visit the trail takes after either keeps
+     * it, since the requests its activity made before it was resumed carried it. Each visit after
+     * that starts one. A visit the trail doesn't take starts none. Read without the lock, from any
+     * thread. Never written to disk, so a new process starts a trace of its own.
      */
     @Volatile
     var traceId: String = TraceIds.traceId()
@@ -111,14 +112,14 @@ internal class Screens : Application.ActivityLifecycleCallbacks {
 
     /**
      * Add the screen to the trail, unless it is already the last one there, under the same name.
-     * A visit it adds starts a trace.
+     * A visit it adds starts a trace, unless it is the first: that one keeps the trace there was.
      */
     private fun visit(screen: Screen) {
         val activity = screen.activity.get() ?: return
         val name = screen.name ?: if (recordsUnnamed) ScreenName.of(activity) else return
         val last = trail.lastOrNull()
         if (last?.screenId == screen.id && last.breadcrumb.screen == name) return
-        val trace = TraceIds.traceId()
+        val trace = if (trail.isEmpty()) traceId else TraceIds.traceId()
         trail.addLast(Visit(screen.id, Breadcrumb(name, Timestamps.now(), trace)))
         while (trail.size > CAPACITY) trail.removeFirst()
         traceId = trace
