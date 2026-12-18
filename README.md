@@ -346,8 +346,10 @@ On your server, Catch's server SDKs or OpenTelemetry read the header, and report
 errors in the same trace.
 
 - A new trace starts when the trail of screens records a visit: another screen, or a new name
-  given with `setScreen`. Coming back from the background, a rotation and the reporter start none.
-  `reset()` starts one too.
+  given with `setScreen`. `reset()` starts one too. The trail is empty after `reset()` and when
+  Android starts the app's process again, so the next screen that shows is a new visit, even the
+  same screen coming back from the background. Otherwise, coming back from the background, a
+  rotation and the reporter start none.
 - A report carries the trace the reporter was opened in. A reporter that is open when you call
   `reset()` sends its report with no trace. So does a reporter that Android makes again after the
   app's process ended in the background: a `reset()` in that process can't be known. One that

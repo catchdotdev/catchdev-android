@@ -4,7 +4,7 @@ What each version of the SDK changed for an app that updates to it, newest first
 a version is the day it was released, in UTC. Before 1.0 a version can change the API; where one
 did, its entry says how. Versions before 0.2.4 are on [catch.dev/changelog](https://catch.dev/changelog).
 
-## 0.2.8 (unreleased)
+## 0.2.8 (2026-12-18)
 
 ### Added
 
