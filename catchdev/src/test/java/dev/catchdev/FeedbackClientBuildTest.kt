@@ -1,6 +1,7 @@
 package dev.catchdev
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,18 @@ class FeedbackClientBuildTest {
         assertTrue(body.contains("name=\"sdk\"\r\n\r\ncatchdev-android"))
         assertTrue(body.contains("name=\"reportId\"\r\n\r\n${report.reportId}"))
         assertTrue(body.contains("name=\"screenshot\"; filename=\"screenshot.jpg\""))
+    }
+
+    @Test
+    fun theTraceIsAFieldOfItsOwnWhenTheReportHasOne() {
+        val client = FeedbackClient(boundaryProvider = { "B" })
+        val traced = FeedbackReport("Login is broken").apply { traceId = "4bf92f3577b34da6a3ce929d0e0e4736" }
+        val body = String(client.buildBody(traced).encoded(), Charsets.UTF_8)
+        assertTrue(body.contains("name=\"traceId\"\r\n\r\n4bf92f3577b34da6a3ce929d0e0e4736\r\n"))
+
+        // A report queued by an SDK before 0.2.8 has none.
+        val untraced = String(client.buildBody(FeedbackReport("Login is broken")).encoded(), Charsets.UTF_8)
+        assertFalse(untraced.contains("name=\"traceId\""))
     }
 
     @Test

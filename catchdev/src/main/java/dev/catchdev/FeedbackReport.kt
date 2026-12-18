@@ -29,6 +29,13 @@ internal class FeedbackReport(message: String) {
     var platform: String? = null
     var environment: String? = null
     var screenName: String? = null
+
+    /**
+     * The trace that was current when the reporter was opened (W3C Trace Context: 32 lowercase hex
+     * characters), taken with the screenshot and [screenName]. Null for a report queued by an SDK
+     * before 0.2.8.
+     */
+    var traceId: String? = null
     var locale: String? = null
     var timezone: String? = null
     var sdk: String = SdkInfo.NAME
@@ -65,9 +72,7 @@ internal class FeedbackReport(message: String) {
         for ((key, value) in metadata.toSortedMap()) obj.put(key, value)
         if (breadcrumbs.isNotEmpty()) {
             val arr = JSONArray()
-            for (crumb in breadcrumbs) {
-                arr.put(JSONObject().put("screen", crumb.screen).put("time", crumb.time))
-            }
+            for (crumb in breadcrumbs) arr.put(crumb.toJson())
             obj.put("catchdev.breadcrumbs", arr)
         }
         sessionId?.let { obj.put("catchdev.sessionId", it) }
@@ -111,6 +116,7 @@ internal class FeedbackReport(message: String) {
         platform?.let { obj.put("platform", it) }
         environment?.let { obj.put("environment", it) }
         screenName?.let { obj.put("screenName", it) }
+        traceId?.let { obj.put("traceId", it) }
         locale?.let { obj.put("locale", it) }
         timezone?.let { obj.put("timezone", it) }
         sessionId?.let { obj.put("sessionId", it) }
@@ -121,7 +127,7 @@ internal class FeedbackReport(message: String) {
         }
         if (breadcrumbs.isNotEmpty()) {
             val arr = JSONArray()
-            for (crumb in breadcrumbs) arr.put(JSONObject().put("screen", crumb.screen).put("time", crumb.time))
+            for (crumb in breadcrumbs) arr.put(crumb.toJson())
             obj.put("breadcrumbs", arr)
         }
         if (failedRequests.isNotEmpty()) {
@@ -164,6 +170,7 @@ internal class FeedbackReport(message: String) {
                 platform = json.stringOrNull("platform")
                 environment = json.stringOrNull("environment")
                 screenName = json.stringOrNull("screenName")
+                traceId = json.stringOrNull("traceId")
                 locale = json.stringOrNull("locale")
                 timezone = json.stringOrNull("timezone")
                 sessionId = json.stringOrNull("sessionId")
@@ -178,8 +185,7 @@ internal class FeedbackReport(message: String) {
                     val list = mutableListOf<Breadcrumb>()
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i) ?: continue
-                        val screen = item.stringOrNull("screen") ?: continue
-                        list += Breadcrumb(screen, item.optString("time"))
+                        Breadcrumb.fromJson(item)?.let { list += it }
                     }
                     breadcrumbs = list
                 }

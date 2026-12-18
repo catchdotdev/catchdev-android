@@ -97,8 +97,26 @@ internal data class FailedRequest(val method: String, val url: String, val statu
     }
 }
 
-/** One visited screen in the breadcrumb trail. */
-internal data class Breadcrumb(val screen: String, val time: String)
+/**
+ * One visited screen in the breadcrumb trail, and the trace that visit started ([Screens.traceId]).
+ * A breadcrumb queued by an SDK before 0.2.8 has no trace.
+ */
+internal data class Breadcrumb(val screen: String, val time: String, val traceId: String? = null) {
+    /** As it is sent in `meta`, and kept in the outbox's `report.json`. */
+    fun toJson(): JSONObject =
+        JSONObject().apply {
+            put("screen", screen)
+            put("time", time)
+            traceId?.let { put("traceId", it) }
+        }
+
+    companion object {
+        fun fromJson(json: JSONObject): Breadcrumb? {
+            val screen = json.stringOrNull("screen") ?: return null
+            return Breadcrumb(screen, json.optString("time"), json.stringOrNull("traceId"))
+        }
+    }
+}
 
 /**
  * Whether the reporter is light or dark. Set it with [CatchDev.reporterAppearance].

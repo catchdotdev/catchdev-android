@@ -100,7 +100,16 @@ class ReporterActivity : Activity() {
     private var pendingFileReads = 0
 
     private val excluded = mutableSetOf<DiagnosticId>()
+
+    /** The screen this reporter was opened on. Kept in the saved state: the reporter that Android makes again names it too. */
     private var screenName: String? = null
+
+    /**
+     * The trace that was current when this reporter was asked for, taken with [screenName]. Kept
+     * in the saved state, so the reporter that Android makes again in the same process sends it
+     * too. A [CatchDev.reset] since takes it away, and so does a new process ([CatchDev.stillHolds]).
+     */
+    private var trace: ReporterTrace? = null
     private val reportId = java.util.UUID.randomUUID().toString()
     private var originalScreenshot: Bitmap? = null
 
@@ -159,7 +168,18 @@ class ReporterActivity : Activity() {
         AttachmentStaging.opened(reportId)
         originalScreenshot = CatchDev.consumePendingScreenshot()
         screenshotMissing = CatchDev.consumeScreenshotFailed()
-        screenName = CatchDev.consumePendingScreenName()
+        val askedFrom = CatchDev.consumePendingScreenName()
+        val asked = CatchDev.consumePendingTrace()
+        if (savedInstanceState == null) {
+            screenName = askedFrom
+            trace = asked
+        } else {
+            // Made again from its saved state, where the screen and the trace it was opened on
+            // are, and nothing is waiting for it: after the app's process ended in the background,
+            // with Don't keep activities on, or after a configuration change it doesn't handle.
+            screenName = savedInstanceState.getString(SCREEN_NAME)
+            trace = ReporterTrace.from(savedInstanceState)
+        }
         contactFieldEnabled = CatchDev.isContactFieldEnabled
         areas = CatchDev.areas
         // Before the screen is built, which shows the note when there is no screenshot: a capture
@@ -176,6 +196,13 @@ class ReporterActivity : Activity() {
 
         refreshAttachments()
         refreshForTab()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(SCREEN_NAME, screenName)
+        // Whether it still goes with the report is decided when the report is sent.
+        trace?.saveTo(outState)
     }
 
     override fun onBackPressed() = leave()
@@ -996,6 +1023,7 @@ class ReporterActivity : Activity() {
         val chosenArea = area
         val excludedSnapshot = excluded.toSet()
         val name = screenName
+        val openedIn = trace
         val id = reportId
 
         // CatchDev keeps the callback below until the delivery ends, minutes after the user may
@@ -1006,7 +1034,7 @@ class ReporterActivity : Activity() {
         sendExecutor.execute {
             val saved = CatchDev.submit(
                 message = message, type = type, severity = sev, area = chosenArea,
-                contactEmail = contact, attachments = blobs, screenName = name,
+                contactEmail = contact, attachments = blobs, screenName = name, trace = openedIn,
                 excluded = excludedSnapshot, reportId = id,
             ) { outcome -> screen.get()?.showSendOutcome(outcome) }
             if (saved) screen.get()?.let { it.runOnUiThread { it.offerToLeaveWhileSending() } }
@@ -1427,6 +1455,7 @@ class ReporterActivity : Activity() {
     private companion object {
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+        const val SCREEN_NAME = "dev.catchdev.reporter.screenName"
         const val OVERLAY_TAG = "catchdev.reporter.overlay"
         const val SENDING_HINT_TAG = "catchdev.reporter.sending.hint"
         const val SENDING_CLOSE_TAG = "catchdev.reporter.sending.close"

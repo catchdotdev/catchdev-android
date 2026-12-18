@@ -31,7 +31,15 @@ import kotlin.reflect.KClass
  */
 class Phone : ExternalResource() {
     /** Where a report says it was sent from: its screen, and the trail of screens, oldest first. */
-    data class Report(val screen: String?, val trail: List<String>)
+    data class Report(val screen: String?, val trail: List<String>) {
+        /** The trace the report names. Not compared: a test of screens compares the screens alone. */
+        var traceId: String? = null
+            internal set
+
+        /** The trace of each visit in [trail]. Not compared either. */
+        var trailTraces: List<String?> = emptyList()
+            internal set
+    }
 
     private class Opened(val controller: ActivityController<out HostActivity>, val translucent: Boolean)
 
@@ -43,6 +51,9 @@ class Phone : ExternalResource() {
     private val opened = ArrayDeque<Opened>()
 
     private val front get() = opened.last().controller
+
+    /** The reporter that [report] has open. Android can make it again meanwhile. */
+    private var openReporter: ActivityController<ReporterActivity>? = null
 
     override fun before() {
         server = MockWebServer().apply { start() }
@@ -181,11 +192,13 @@ class Phone : ExternalResource() {
         CatchDev.presentReporter()
         idle()
         val launch = shadowOf(host.get()).nextStartedActivity ?: throw AssertionError("the reporter didn't open")
-        val reporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
+        openReporter = Robolectric.buildActivity(ReporterActivity::class.java, launch)
         host.windowFocusChanged(false).pause()
-        reporter.setup()
+        openReporter!!.setup()
         host.stop().saveInstanceState(Bundle())
         whileOpen()
+        val reporter = openReporter!! // the one Android made again, if it did
+        openReporter = null
 
         val window = reporter.get().window.decorView
         window.findViewWithTag<EditText>("catchdev.reporter.message").setText("From here")
@@ -199,11 +212,41 @@ class Phone : ExternalResource() {
         reporter.stop().destroy()
 
         val body = server.takeRequest(5, TimeUnit.SECONDS)!!.body.readUtf8()
-        val trail = JSONObject(field(body, "meta")!!).optJSONArray("catchdev.breadcrumbs")
+        val crumbs = JSONObject(field(body, "meta")!!).optJSONArray("catchdev.breadcrumbs")
+        val visits = List(crumbs?.length() ?: 0) { crumbs!!.getJSONObject(it) }
         return Report(
             screen = field(body, "screenName"),
-            trail = List(trail?.length() ?: 0) { trail!!.getJSONObject(it).getString("screen") },
-        )
+            trail = visits.map { it.getString("screen") },
+        ).apply {
+            traceId = field(body, "traceId")
+            trailTraces = visits.map { if (it.has("traceId")) it.getString("traceId") else null }
+        }
+    }
+
+    /**
+     * In [report]'s `whileOpen`: Android makes the reporter again in the same process, from the
+     * state it saved, as it does with Don't keep activities on, or after a configuration change
+     * the reporter doesn't handle itself. (It handles a rotation: that keeps the same reporter.)
+     */
+    fun rebuildTheReporter() {
+        checkNotNull(openReporter) { "no reporter is open" }.recreate()
+    }
+
+    /**
+     * In [report]'s `whileOpen`: the user leaves the app with the reporter open, and the reporter
+     * saves its state. [beforeItEnds] runs then, in the background, and Android ends the app's
+     * process. When the user comes back, a new process starts the SDK, and Android makes the
+     * reporter again, from the state it saved.
+     */
+    fun loseTheProcessUnderTheReporter(beforeItEnds: () -> Unit = {}) {
+        val old = checkNotNull(openReporter) { "no reporter is open" }
+        val state = Bundle()
+        old.pause().stop().saveInstanceState(state)
+        beforeItEnds()
+        old.destroy()
+        CatchDev.stopForTesting()
+        startSdk()
+        openReporter = Robolectric.buildActivity(ReporterActivity::class.java, old.get().intent).setup(state)
     }
 
     /**

@@ -40,6 +40,7 @@ internal class FeedbackClient(
         report.area?.let { form.addField("area", it) }
         report.attachmentsJson()?.let { form.addField("attachments", it) }
         report.screenName?.let { form.addField("screenName", it) }
+        report.traceId?.let { form.addField("traceId", it) }
         report.email?.let { form.addField("email", it) }
         report.userId?.let { form.addField("userId", it) }
         report.appVersion?.let { form.addField("appVersion", it) }

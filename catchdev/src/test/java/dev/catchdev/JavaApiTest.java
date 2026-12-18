@@ -82,4 +82,12 @@ public class JavaApiTest {
         assertTrue(CatchDev.isDebugLoggingEnabled());
         assertEquals(4, CatchDev.DEFAULT_AREAS.size());
     }
+
+    @Test
+    public void aTraceparentHasAJavaSpelling() {
+        String sampled = CatchDev.traceparent();
+        String unsampled = CatchDev.traceparent(false);
+        assertTrue(sampled, sampled.matches("00-[0-9a-f]{32}-[0-9a-f]{16}-01"));
+        assertTrue(unsampled, unsampled.matches("00-[0-9a-f]{32}-[0-9a-f]{16}-00"));
+    }
 }
